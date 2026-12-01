@@ -25,6 +25,19 @@ export function isStripeConfigured(): boolean {
 }
 
 /**
+ * True when people can actually pay: Stripe keys and prices, the webhook
+ * secret (so a payment changes the plan) and the service-role key (so the
+ * server may write the plan). Until then the pricing window says "Coming soon".
+ */
+export function paymentsAvailable(): boolean {
+  return (
+    isStripeConfigured() &&
+    Boolean(process.env.STRIPE_WEBHOOK_SECRET) &&
+    Boolean(process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY)
+  );
+}
+
+/**
  * Stripe Managed Payments: Stripe becomes the merchant of record and handles
  * VAT/sales tax, receipts and payment methods. Turn on with
  * STRIPE_MANAGED_PAYMENTS=true after accepting its terms in the Stripe

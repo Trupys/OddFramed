@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { createPortal } from "react-dom";
-import { X, Check, Zap, Sparkles, ShieldCheck, Loader2 } from "lucide-react";
+import { X, Check, Zap, Sparkles, ShieldCheck, Loader2, Clock } from "lucide-react";
 import { formatBytes, STORAGE_LIMITS, PHOTO_LIMITS } from "@/lib/constants";
 
 const PLAN_ORDER = ["free", "pro", "ultra"];
@@ -11,9 +11,11 @@ type PricingModalProps = {
   isOpen: boolean;
   onClose: () => void;
   currentPlan?: string;
+  /** False until payments are set up: paid plans show "Coming soon". */
+  paymentsEnabled?: boolean;
 };
 
-export function PricingModal({ isOpen, onClose, currentPlan = "free" }: PricingModalProps) {
+export function PricingModal({ isOpen, onClose, currentPlan = "free", paymentsEnabled = false }: PricingModalProps) {
   const [loadingPlan, setLoadingPlan] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -109,11 +111,14 @@ export function PricingModal({ isOpen, onClose, currentPlan = "free" }: PricingM
             </div>
             <div>
               <h2 className="text-lg sm:text-xl font-bold tracking-tight">Upgrade Storage & Limits</h2>
-              <p className="text-xs text-muted-foreground">More room for your photos</p>
+              <p className="text-xs text-muted-foreground">
+                {paymentsEnabled ? "More room for your photos" : "Paid plans are coming soon"}
+              </p>
             </div>
           </div>
           <button 
             onClick={onClose} 
+            aria-label="Close"
             className="p-2 hover:bg-muted rounded-full transition-colors text-muted-foreground hover:text-foreground"
           >
             <X size={20} />
@@ -122,6 +127,12 @@ export function PricingModal({ isOpen, onClose, currentPlan = "free" }: PricingM
 
         {/* Content */}
         <div className="p-6 sm:p-8 overflow-y-auto flex flex-col gap-6 bg-background">
+          {!paymentsEnabled && (
+            <div className="p-3.5 rounded-lg bg-muted/40 border border-border/60 text-muted-foreground text-xs font-medium text-center">
+              Pro and Ultra are coming soon. Everything on the Free plan works today.
+            </div>
+          )}
+
           {errorMsg && (
             <div className="p-3.5 rounded-lg bg-destructive/10 border border-destructive/20 text-destructive text-xs font-medium text-center">
               {errorMsg}
@@ -183,6 +194,13 @@ export function PricingModal({ isOpen, onClose, currentPlan = "free" }: PricingM
                         className="w-full py-2.5 rounded-lg border border-border bg-muted/50 text-muted-foreground text-xs font-semibold flex items-center justify-center gap-1.5 cursor-default"
                       >
                         <ShieldCheck size={14} /> Current Plan
+                      </button>
+                    ) : !paymentsEnabled ? (
+                      <button
+                        disabled
+                        className="w-full py-2.5 rounded-lg border border-dashed border-border bg-muted/30 text-muted-foreground text-xs font-semibold flex items-center justify-center gap-1.5 cursor-default"
+                      >
+                        <Clock size={14} /> Coming soon
                       </button>
                     ) : (
                       <button

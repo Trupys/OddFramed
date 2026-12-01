@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import type Stripe from 'stripe';
 import { errorMessage, getRequestUser, jsonError, readJson } from '@/lib/api';
-import { getStripe, isPaidPlan, isStripeConfigured, priceIdFor, managedPaymentsEnabled } from '@/lib/stripe';
-import { createAdminClient, hasAdminClient } from '@/lib/supabase/admin';
+import { getStripe, isPaidPlan, paymentsAvailable, priceIdFor, managedPaymentsEnabled } from '@/lib/stripe';
+import { createAdminClient } from '@/lib/supabase/admin';
 
 /**
  * Starts a plan change.
@@ -12,8 +12,8 @@ import { createAdminClient, hasAdminClient } from '@/lib/supabase/admin';
  */
 export async function POST(req: NextRequest) {
   try {
-    if (!isStripeConfigured() || !hasAdminClient()) {
-      return jsonError(503, "Upgrades aren't available yet. Payments are still being set up.");
+    if (!paymentsAvailable()) {
+      return jsonError(503, "Paid plans are coming soon.");
     }
 
     const { supabase, user } = await getRequestUser();

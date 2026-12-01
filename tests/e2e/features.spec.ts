@@ -159,12 +159,17 @@ test.describe("signed in", () => {
     expect((await mockState()).objects).toHaveLength(0); // nothing was stored
   });
 
-  test("upgrade explains that payments aren't set up yet", async ({ page }) => {
+  test("paid plans say Coming soon until payments are set up", async ({ page }) => {
     await page.goto("/collections");
     await openProfileMenu(page);
     await page.getByRole("menuitem", { name: "Upgrade" }).click();
-    await page.getByRole("button", { name: "Upgrade to Pro" }).click();
-    await expect(page.getByText(/Payments are still being set up/)).toBeVisible();
+    await expect(page.getByText(/Pro and Ultra are coming soon/)).toBeVisible();
+    const soon = page.getByRole("button", { name: "Coming soon" });
+    await expect(soon).toHaveCount(2);
+    await expect(soon.first()).toBeDisabled();
+    await expect(page.getByRole("button", { name: /Upgrade to/ })).toHaveCount(0);
+    await page.getByRole("button", { name: "Close" }).click();
+    await expect(page.getByText(/Pro and Ultra are coming soon/)).toHaveCount(0);
   });
 
   test("rename a collection keeps its photos together", async ({ page }) => {

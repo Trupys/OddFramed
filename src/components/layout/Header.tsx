@@ -29,9 +29,11 @@ type HeaderProps = {
   user?: AccountSummary;
   /** slug -> title of the user's collections, from the root layout. */
   collectionTitles: Record<string, string>;
+  /** False until Stripe is set up: paid plans then show "Coming soon". */
+  paymentsEnabled: boolean;
 };
 
-export function Header({ user, collectionTitles }: HeaderProps) {
+export function Header({ user, collectionTitles, paymentsEnabled }: HeaderProps) {
   const pathname = usePathname();
   const params = useParams();
   const router = useRouter();
@@ -246,6 +248,7 @@ export function Header({ user, collectionTitles }: HeaderProps) {
                     onClose={() => setIsUploadModalOpen(false)}
                     onUploaded={() => router.refresh()}
                     defaultCollection={currentCollection?.title}
+                    paymentsEnabled={paymentsEnabled}
                   />
                 )}
 
@@ -254,6 +257,7 @@ export function Header({ user, collectionTitles }: HeaderProps) {
                     isOpen={isPricingModalOpen}
                     onClose={() => setIsPricingModalOpen(false)}
                     currentPlan={userStats.plan}
+                    paymentsEnabled={paymentsEnabled}
                   />
                 )}
               </div>

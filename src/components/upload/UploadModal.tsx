@@ -20,6 +20,8 @@ type UploadModalProps = {
   onUploaded?: () => void;
   /** Collection to put new photos in (the one being viewed), if any. */
   defaultCollection?: string;
+  /** False until Stripe is set up (the pricing window then says "Coming soon"). */
+  paymentsEnabled?: boolean;
 };
 
 const ACCEPTED_EXTENSIONS = Object.values(ALLOWED_IMAGE_TYPES).flat();
@@ -72,7 +74,7 @@ function getEffectiveCoordinates(item: UploadItem): { lat: number; lng: number }
   return null;
 }
 
-export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection }: UploadModalProps) {
+export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, paymentsEnabled = false }: UploadModalProps) {
   const mounted = useIsClient();
   const [items, setItems] = useState<UploadItem[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -823,6 +825,7 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection }: 
       <PricingModal
         isOpen={isPricingModalOpen}
         onClose={() => setIsPricingModalOpen(false)}
+        paymentsEnabled={paymentsEnabled}
       />
     </div>,
     document.body

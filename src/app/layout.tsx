@@ -5,6 +5,7 @@ import { Footer } from "@/components/layout/Footer";
 import { getSessionUser } from "@/lib/supabase/server";
 import { getAccountSummary } from "@/lib/account";
 import { getGalleryData } from "@/lib/gallery-provider";
+import { paymentsAvailable } from "@/lib/stripe";
 import "./globals.css";
 
 const chelseaMarket = Chelsea_Market({
@@ -41,7 +42,7 @@ export default async function RootLayout({
   return (
     <html lang="en" className={`${chelseaMarket.variable} antialiased`}>
       <body className="min-h-full flex flex-col font-sans">
-        <Header user={account} collectionTitles={collectionTitles} />
+        <Header user={account} collectionTitles={collectionTitles} paymentsEnabled={paymentsAvailable()} />
         {/* Bottom space = the fixed footer's height, so it never covers content. */}
         <main className="flex-1 pb-(--footer-h)">
           {children}
