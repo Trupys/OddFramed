@@ -1,5 +1,47 @@
 <!-- BEGIN:nextjs-agent-rules -->
-# This is NOT the Next.js you know
 
-This version has breaking changes — APIs, conventions, and file structure may all differ from your training data. Read the relevant guide in `node_modules/next/dist/docs/` before writing any code. Heed deprecation notices.
+## This is NOT the Next.js you know
+
+This version has breaking changes — APIs, conventions, and file structure may all differ from your training data. Read the relevant guide in `node_modules/next/dist/docs/` (resolved from this file's directory; in monorepos the `next` package may not be visible from the repo root) before writing any code. Heed deprecation notices.
+
+This block is written and re-added by `next dev` — verify at `node_modules/next/dist/server/lib/generate-agent-files.js`. Removing it from a diff only re-creates the uncommitted change; committing it with your work keeps the tree clean.
+
 <!-- END:nextjs-agent-rules -->
+
+# OddFramed project rules
+
+## Design changes need the owner's approval
+
+The look (fonts, colours, the grey card style, animations) is deliberate. The owner approved a responsive
+redesign on 2026-12-02 (square collection cards, sort controls moved out of the header into the pages,
+viewer that stacks image above details on narrow screens, header/footer heights from `--header-h` /
+`--footer-h` in `globals.css`). Anything beyond that still needs the owner's OK first.
+
+- Do not change Tailwind classes, `src/app/globals.css`, fonts, colours, spacing, layout or animations without the owner's approval.
+- Every screen must work from 320px phones up to wide desktops, including the 800x480 e-paper size and landscape phones (the `wide:` variant in `globals.css`).
+- New screens need the owner's approval of the design before they are built.
+- Before and after any change, run `npm run test:visual` (desktop, mobile, tablet and e-paper screenshots). Every screenshot must still match. Only update screenshots (`--update-snapshots`) for a change the owner approved, and say which ones changed and why.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `npm run dev` | Dev server on http://localhost:3000 (needs `.env.local`, see `.env.example`) |
+| `npm run lint` / `npm run typecheck` | Must both pass with zero errors and warnings |
+| `npm run test:visual` | Builds against fixture data; runs the screenshot tests (design) and the end-to-end tests (login, upload, limits, rename, sort, privacy, API safety) |
+| `npm run mock:supabase` | Fake Supabase API serving `tests/fixtures` on port 54329 |
+
+## Data
+
+- Supabase tables: `photos` and `collections`. The old `Nuotraukos` table no longer exists.
+- Every user sees only their own photos and collections. Pages are rendered per request for the signed-in user (no static caching).
+- Reads for pages go through `src/lib/gallery-provider.ts` and `src/lib/account.ts`; writes go through the API routes in `src/app/api/` (upload, photos, collections, stripe). All are server-only and must check the user with `getRequestUser()` / `getSessionUser()`.
+- Errors must throw, never return empty data: an empty result looks like "you have no photos".
+- Never wrap `cookies()` or `getSessionUser()` in try/catch in pages or layouts: it makes Next.js pre-render logged-in pages as signed out.
+- Upload keys must stay inside the user's folder (`isOwnKey()` / `isOwnPendingKey()` in `src/lib/r2.ts`); never trust sizes, keys or URLs sent by the browser. Direct uploads land in `uploads/<user>/` and are moved to `photos/<user>/` only by `/api/upload/commit`.
+- Billing: users with a subscription change plans in the Stripe billing portal, never through a second checkout. Webhooks only downgrade when the ending subscription is the user's current one.
+- Free accounts per network: `src/lib/signup-guard.ts` (hashed addresses only). Blocked free accounts can browse but not upload.
+- Plan limits live in `src/lib/constants.ts` AND in the database (`supabase/migrations/..._security_and_quotas.sql`). Change both together.
+- Photo files live in Cloudflare R2 (`photos.oddframed.com`). Resized variants come from `src/lib/images.ts`.
+- Schema changes go in `supabase/migrations/` as SQL files.
+- Tests and CI never use the real database. They use `tests/mock-supabase.mjs` and `tests/fixtures/`.

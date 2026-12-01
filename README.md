@@ -1,38 +1,91 @@
 # OddFramed
 
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+Photos placed on a world map (a globe on phones), grouped into collections.
 
-## Getting Started
+Built with Next.js 16, React 19, Tailwind CSS 4 and Mapbox GL. Data is stored in Supabase and photo files in Cloudflare R2. Hosted on Vercel.
 
-First, run the development server:
+## Getting started
+
+1. Install dependencies (Node.js 22 or newer):
+
+   ```bash
+   npm install
+   ```
+
+2. Copy `.env.example` to `.env.local` and fill in the Supabase and Mapbox values.
+
+3. Start the dev server and open http://localhost:3000:
+
+   ```bash
+   npm run dev
+   ```
+
+## How it works
+
+| Page | What it shows |
+|---|---|
+| `/` | Map of every photo with coordinates. Nearby photos are clustered. |
+| `/collections` | One card per collection that has photos |
+| `/collections/[slug]` | Masonry gallery with a full-screen viewer and camera details |
+
+- Sign-in is Google via Supabase Auth. Each user sees only their own photos, collections and limits.
+- `src/lib/gallery-provider.ts` and `src/lib/account.ts` read data for pages; the API routes in `src/app/api/` handle uploads (to Cloudflare R2), edits, deletes, collection renames and Stripe checkout.
+- Pages are rendered per request, so new uploads appear immediately.
+- Plan limits (photos and storage) are checked by the app and enforced again by the database.
+- `src/lib/images.ts` requests smaller versions of photos through Cloudflare Image Transformations, once `NEXT_PUBLIC_IMAGE_RESIZE_HOST` is set.
+
+## Database
+
+Tables read by the site:
+
+- **`photos`**: `id`, `title`, `description`, `public_url`, `latitude`, `longitude`, `collection_slug`, `camera`, `lens`, `aperture`, `shutter_speed`, `iso`, `taken_at`, `created_at`, plus `user_id`, `file_name`, `file_size`, `r2_key`, and optionally `width` and `height`.
+- **`collections`**: `id`, `slug`, `title`, `description`, `user_id`, `created_at`.
+
+Schema changes live in `supabase/migrations/`. To apply one, paste it into Supabase → SQL Editor, or use the Supabase CLI.
+
+## Tests
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+npm run lint
+npm run typecheck
+npm run test:visual
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+`test:visual` builds the site against the fixture data in `tests/fixtures`, served by a mock Supabase (`tests/mock-supabase.mjs`), so it never touches the real database. It then compares every page with the approved screenshots in `tests/visual/__screenshots__`. This protects the design: any visual change fails the test.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+The tests use your installed Google Chrome. To approve an intended visual change, run:
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+```bash
+npm run test:visual -- --update-snapshots
+```
 
-## Learn More
+CI (`.github/workflows/ci.yml`) runs lint, typecheck and a build on every push and pull request.
 
-To learn more about Next.js, take a look at the following resources:
+## Deployment
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+Vercel builds from `main`. Set the variables from `.env.example` in the Vercel project settings. The build pre-renders every page, so it fails loudly if Supabase can't be reached, rather than publishing an empty site.
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+## Going live checklist
 
-## Deploy on Vercel
+Things that live outside the code. Do them in this order.
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+**Supabase**
+1. SQL Editor → run each file in `supabase/migrations/` that hasn't been run yet, oldest first. `20261202…_security_and_quotas.sql` closes serious security holes, so it is required.
+2. Authentication → URL Configuration → add `https://www.oddframed.com/auth/callback` (and `http://localhost:3000/auth/callback` for development) to the redirect URLs.
+3. Project Settings → API → copy the `service_role` key into `SUPABASE_SERVICE_ROLE_KEY` on Vercel. It is secret: never put it in `NEXT_PUBLIC_…` variables.
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+**Cloudflare**
+1. R2 → `photo-storage` → Settings → Object lifecycle rules → add a rule: prefix `uploads/`, delete objects after 1 day. This removes uploads that were started but never finished, so they can't be used as free storage.
+2. Security → WAF → Custom rules → block requests where the hostname is `photos.oddframed.com` and the URI path starts with `/uploads/`. Unfinished uploads are then never publicly reachable.
+3. R2 → `photo-storage` → Settings → CORS policy → allow `PUT` from `https://www.oddframed.com` (and `http://localhost:3000`) with header `content-type`. Without this, browsers can't upload directly, and the slower server fallback (max ~4.5 MB per photo on Vercel) is used.
+4. DNS → set the `oddframed.com` record to "DNS only" (grey cloud), as Vercel recommends. The free-account limit per network depends on this.
+5. Optional, faster pages: Images → Transformations → enable for `oddframed.com`, then set `NEXT_PUBLIC_IMAGE_RESIZE_HOST=photos.oddframed.com`.
+
+**Stripe**
+1. Create two recurring Prices (Pro and Ultra) and put their IDs in `STRIPE_PRICE_PRO` / `STRIPE_PRICE_ULTRA`. The amounts must match what the pricing window shows ($4.99 and $14.99).
+2. Recommended for a seller in the EU: Settings → Managed Payments → accept the terms, give both products a digital tax code (e.g. `txcd_10103000`, SaaS – personal use), then set `STRIPE_MANAGED_PAYMENTS=true`. Stripe becomes the seller of record and handles VAT, receipts and payment methods. Without it, you are responsible for EU VAT (OSS registration) yourself.
+3. Settings → Billing → Customer portal → enable switching between the Pro and Ultra prices and cancelling. Subscribers change or cancel their plan there.
+4. Developers → Webhooks → add `https://www.oddframed.com/api/stripe/webhook` with the events `checkout.session.completed`, `customer.subscription.updated` and `customer.subscription.deleted`, and copy its signing secret into `STRIPE_WEBHOOK_SECRET`.
+5. Test everything in Stripe test mode first: upgrade, switch Pro ↔ Ultra, cancel, then check the plan in the profile menu.
+
+**Free accounts per network**: set `SIGNUP_IP_SECRET` to a long random string. Only a keyed hash of each sign-up address is stored, and it is deleted after 90 days. Mention this in your privacy policy.

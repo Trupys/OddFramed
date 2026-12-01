@@ -1,116 +1,197 @@
-import { createClient } from '@supabase/supabase-js';
-import { ImageData, Collection } from "@/types";
+import "server-only";
+import { cache } from "react";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import type { Collection, CollectionOption, ImageData } from "@/types";
+import { createClient } from "@/lib/supabase/server";
+import { DEFAULT_COLLECTION_SLUG, titleFromSlug } from "@/lib/slug";
 
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
-  {
-    global: {
-      fetch: (url, options) => {
-        return fetch(url, {
-          ...options,
-          signal: AbortSignal.timeout(2000)
-        });
-      }
-    }
+/** A row of the `photos` table, as far as the site uses it. */
+interface PhotoRow {
+  id: string | number;
+  title: string | null;
+  file_name: string | null;
+  file_size: number | string | null;
+  description: string | null;
+  public_url: string | null;
+  /** Added by supabase/migrations/20261201000000_photo_dimensions.sql */
+  width?: number | null;
+  height?: number | null;
+  latitude: number | string | null;
+  longitude: number | string | null;
+  collection_slug: string | null;
+  camera: string | null;
+  lens: string | null;
+  aperture: string | number | null;
+  shutter_speed: string | number | null;
+  iso: string | number | null;
+  taken_at: string | null;
+  created_at: string;
+}
+
+/** A row of the `collections` table. */
+interface CollectionRow {
+  id: string;
+  slug: string;
+  title: string | null;
+  description: string | null;
+  created_at: string;
+}
+
+const PAGE_SIZE = 1000;
+
+/**
+ * Loads all of one user's photos, newest first, following Supabase's
+ * pagination (at most 1000 rows per request). Throws on failure instead of
+ * returning an empty list, so a database hiccup never looks like "no photos".
+ */
+async function fetchAllPhotos(supabase: SupabaseClient, userId: string): Promise<PhotoRow[]> {
+  const rows: PhotoRow[] = [];
+
+  for (;;) {
+    const { data, error, count } = await supabase
+      .from("photos")
+      .select("*", { count: "exact" })
+      .eq("user_id", userId)
+      .order("created_at", { ascending: false })
+      .order("id", { ascending: false })
+      .range(rows.length, rows.length + PAGE_SIZE - 1);
+
+    if (error) throw new Error(`Could not load photos: ${error.message}`);
+
+    const page = (data ?? []) as PhotoRow[];
+    rows.push(...page);
+
+    const done = count != null ? rows.length >= count : page.length < PAGE_SIZE;
+    if (page.length === 0 || done) return rows;
   }
-);
+}
 
-let isOffline = false;
-let offlineTimeout: NodeJS.Timeout | null = null;
+async function fetchCollections(supabase: SupabaseClient, userId: string): Promise<CollectionRow[]> {
+  const { data, error } = await supabase
+    .from("collections")
+    .select("id, slug, title, description, created_at")
+    .eq("user_id", userId)
+    .order("created_at", { ascending: false });
+  if (error) throw new Error(`Could not load collections: ${error.message}`);
+  return (data ?? []) as CollectionRow[];
+}
 
-export async function getGalleryData(): Promise<{ images: ImageData[]; collections: Collection[] }> {
-  if (isOffline) {
-    return { images: [], collections: [] };
-  }
-
-  let nuotraukos;
-  let error;
-  try {
-    const res = await Promise.race([
-      supabase.from('Nuotraukos').select('*'),
-      new Promise<any>((_, reject) => setTimeout(() => reject(new Error('Timeout')), 2000))
+/**
+ * Everything one user's pages need: their photos (newest first) and their
+ * collections. Collections come from the `collections` table plus any slug
+ * that photos use without a matching row. Cached per request, so the layout
+ * and the page share one database round trip.
+ */
+export const getGalleryData = cache(
+  async (userId: string): Promise<{ images: ImageData[]; collections: Collection[] }> => {
+    const supabase = await createClient();
+    const [photoRows, collectionRows] = await Promise.all([
+      fetchAllPhotos(supabase, userId),
+      fetchCollections(supabase, userId),
     ]);
-    nuotraukos = res.data;
-    error = res.error;
-  } catch (err) {
-    error = err;
-  }
 
-  if (error || !nuotraukos) {
-    isOffline = true;
-    if (offlineTimeout) clearTimeout(offlineTimeout);
-    offlineTimeout = setTimeout(() => { isOffline = false; }, 60000);
-    return { images: [], collections: [] };
-  }
+    const images = photoRows.map(toImage).filter((image): image is ImageData => image !== null);
 
-  const images: ImageData[] = nuotraukos.map((n: any) => {
-    let lat = 0, lng = 0;
-    const parts = n.vieta.split(',').map((p: string) => parseFloat(p.trim()));
-    lat = parts[0] || 0;
-    lng = parts[1] || 0;
-
-    return {
-      id: String(n.id),
-      title: n.pavadinimas || "Untitled",
-      description: n.aprasymas || "",
-      about: n.apie || "",
-      src: n.nuoroda,
-      width: 2000,
-      height: 1333,
-      blurDataURL: n.nuoroda_pre,
-      metadata: {
-        camera: n.kamera || "Unknown",
-        lens: n.lesis || "",
-        aperture: n.aperture || "f/unknown",
-        shutterSpeed: n.shutter || "unknown",
-        iso: String(n.iso || "unknown")
-      },
-      location: { lat, lng, name: n.vieta_pavadinimas || "" },
-      collectionSlug: n.kolekcija || "general"
-    };
-  });
-
-  const mockPhotos: ImageData[] = Array.from({ length: 15 }).map((_, i) => {
-    const isPortrait = i % 3 === 0;
-    const w = isPortrait ? 800 : 1200;
-    const h = isPortrait ? 1200 : 800;
-    return {
-      id: `mock-${i}`,
-      title: `Mock Photo ${i + 1}`,
-      description: "This is a beautiful mock photo generated for testing the masonry layout.",
-      about: "Captured on a lovely afternoon to fill the gallery.",
-      src: `https://picsum.photos/${w}/${h}?random=${i}`,
-      width: w,
-      height: h,
-      metadata: {
-        camera: "Mock Camera DSLR",
-        lens: "50mm f/1.8",
-        aperture: "1.8",
-        shutterSpeed: "1/500",
-        iso: "200"
-      },
-      location: { lat: 0, lng: 0, name: "Mock Location" },
-      collectionSlug: "mock"
-    };
-  });
-  
-  images.push(...mockPhotos);
-
-  const collectionsMap = new Map<string, Collection>();
-  images.forEach(img => {
-    const slug = img.collectionSlug || "general";
-    if (!collectionsMap.has(slug)) {
-      collectionsMap.set(slug, {
-        id: `col-${slug}`,
-        title: slug.charAt(0).toUpperCase() + slug.slice(1),
-        slug: slug,
-        description: `Collection: ${slug}`,
-        images: []
+    const collections = new Map<string, Collection>();
+    for (const row of collectionRows) {
+      const slug = row.slug.trim();
+      collections.set(slug, {
+        id: String(row.id),
+        title: row.title?.trim() || titleFromSlug(slug),
+        slug,
+        description: row.description?.trim() || `Collection: ${row.title?.trim() || titleFromSlug(slug)}`,
+        images: [],
+        totalBytes: 0,
+        photoCount: 0,
+        createdAt: row.created_at,
+        updatedAt: row.created_at,
       });
     }
-    collectionsMap.get(slug)?.images.push(img);
-  });
 
-  return { images, collections: Array.from(collectionsMap.values()) };
+    for (const image of images) {
+      let collection = collections.get(image.collectionSlug);
+      if (!collection) {
+        const title = titleFromSlug(image.collectionSlug);
+        collection = {
+          id: `col-${image.collectionSlug}`,
+          title,
+          slug: image.collectionSlug,
+          description: `Collection: ${title}`,
+          images: [],
+          totalBytes: 0,
+          photoCount: 0,
+          createdAt: image.createdAt,
+          updatedAt: image.createdAt,
+        };
+        collections.set(image.collectionSlug, collection);
+      }
+      collection.images.push(image);
+      collection.totalBytes += image.fileSize;
+      collection.photoCount += 1;
+      if (image.createdAt < collection.createdAt) collection.createdAt = image.createdAt;
+      if (image.createdAt > collection.updatedAt) collection.updatedAt = image.createdAt;
+    }
+
+    return { images, collections: Array.from(collections.values()) };
+  },
+);
+
+export function toCollectionOptions(collections: Collection[]): CollectionOption[] {
+  return collections.map(({ slug, title }) => ({ slug, title }));
+}
+
+function toImage(row: PhotoRow): ImageData | null {
+  const src = text(row.public_url);
+  if (!src) return null;
+
+  const lat = toNumber(row.latitude);
+  const lng = toNumber(row.longitude);
+  const location =
+    lat !== null && lng !== null && Math.abs(lat) <= 90 && Math.abs(lng) <= 180 ? { lat, lng } : undefined;
+
+  return {
+    id: String(row.id),
+    title: text(row.title) || text(row.file_name) || "Untitled",
+    description: text(row.description),
+    src,
+    width: positiveInt(row.width),
+    height: positiveInt(row.height),
+    fileSize: toNumber(row.file_size) ?? 0,
+    metadata: {
+      camera: text(row.camera),
+      lens: text(row.lens),
+      aperture: formatAperture(row.aperture),
+      shutterSpeed: formatShutterSpeed(row.shutter_speed),
+      iso: text(row.iso).replace(/^iso\s*/i, ""),
+    },
+    location,
+    collectionSlug: text(row.collection_slug) || DEFAULT_COLLECTION_SLUG,
+    takenAt: text(row.taken_at) || undefined,
+    createdAt: row.created_at,
+  };
+}
+
+function text(value: unknown): string {
+  return value == null ? "" : String(value).trim();
+}
+
+function toNumber(value: unknown): number | null {
+  if (value == null || value === "") return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+function positiveInt(value: unknown): number | undefined {
+  const n = toNumber(value);
+  return n !== null && n > 0 ? Math.round(n) : undefined;
+}
+
+/** "f/2.8", "F2.8", "ƒ/2.8" and "2.8" all become "2.8". */
+function formatAperture(value: unknown): string {
+  return text(value).replace(/^[fƒ]\s*\/?\s*/i, "");
+}
+
+/** "1/500s", "1/500 sec" and "1/500" all become "1/500". */
+function formatShutterSpeed(value: unknown): string {
+  return text(value).replace(/\s*(s|sec|secs|seconds)\.?$/i, "");
 }

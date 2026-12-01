@@ -1,0 +1,830 @@
+"use client";
+
+import React, { useState, useEffect, useRef } from "react";
+import { createPortal } from "react-dom";
+import { Upload, X, MapPin, Calendar, ChevronLeft, Plus, AlertCircle, Edit2, CheckCircle2, Loader2, Zap } from "lucide-react";
+import Map from 'react-map-gl/mapbox';
+import 'mapbox-gl/dist/mapbox-gl.css';
+import { DayPicker } from 'react-day-picker';
+import { format, parseISO } from 'date-fns';
+import 'react-day-picker/style.css';
+import { readPhotoMetadata, type PhotoMetadata } from '@/lib/exif';
+import { ALLOWED_IMAGE_TYPES } from '@/lib/constants';
+import { PricingModal } from '@/components/pricing/PricingModal';
+import { useIsClient } from '@/lib/use-is-client';
+
+type UploadModalProps = {
+  isOpen: boolean;
+  onClose: () => void;
+  /** Called after at least one photo was uploaded, to refresh the page data. */
+  onUploaded?: () => void;
+  /** Collection to put new photos in (the one being viewed), if any. */
+  defaultCollection?: string;
+};
+
+const ACCEPTED_EXTENSIONS = Object.values(ALLOWED_IMAGE_TYPES).flat();
+const ACCEPT_ATTRIBUTE = [...Object.keys(ALLOWED_IMAGE_TYPES), ...ACCEPTED_EXTENSIONS.map((ext) => `.${ext}`)].join(",");
+
+function isAcceptedFile(file: File): boolean {
+  const ext = file.name.toLowerCase().split(".").pop() ?? "";
+  return ACCEPTED_EXTENSIONS.includes(ext);
+}
+
+/** Camera settings read from the file, sent along with the upload. */
+function exifFields(meta: PhotoMetadata) {
+  return {
+    camera: meta.camera ?? null,
+    lens: meta.lens ?? null,
+    aperture: meta.aperture ?? null,
+    shutterSpeed: meta.shutterSpeed ?? null,
+    iso: meta.iso ?? null,
+    width: meta.width ?? null,
+    height: meta.height ?? null,
+  };
+}
+
+type UploadItem = {
+  id: string;
+  file: File;
+  previewUrl: string;
+  name: string;
+  date: string;
+  location: string;
+  coordinates?: { lat: number; lng: number };
+  status?: 'pending' | 'uploading' | 'success' | 'error';
+  progress?: number;
+  errorMessage?: string;
+  collection?: string;
+  meta: PhotoMetadata;
+};
+
+// Helper function to resolve exact coordinates from state or location string
+function getEffectiveCoordinates(item: UploadItem): { lat: number; lng: number } | null {
+  if (item.coordinates && typeof item.coordinates.lat === 'number' && typeof item.coordinates.lng === 'number') {
+    return item.coordinates;
+  }
+  if (item.location) {
+    const parts = item.location.split(',').map(s => parseFloat(s.trim()));
+    if (parts.length === 2 && !isNaN(parts[0]) && !isNaN(parts[1])) {
+      return { lat: parts[0], lng: parts[1] };
+    }
+  }
+  return null;
+}
+
+export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection }: UploadModalProps) {
+  const mounted = useIsClient();
+  const [items, setItems] = useState<UploadItem[]>([]);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const objectUrlsRef = useRef<Set<string>>(new Set());
+  const [isDragging, setIsDragging] = useState(false);
+  const [showWarning, setShowWarning] = useState(false);
+  const [showDiscardWarning, setShowDiscardWarning] = useState(false);
+  const [isCalendarOpen, setIsCalendarOpen] = useState(false);
+  const [isUploadingGlobal, setIsUploadingGlobal] = useState(false);
+  const [mapStyle, setMapStyle] = useState('mapbox://styles/mapbox/light-v11');
+  const [isPricingModalOpen, setIsPricingModalOpen] = useState(false);
+  
+  const [viewState, setViewState] = useState({
+    longitude: 0,
+    latitude: 20,
+    zoom: 1
+  });
+
+  useEffect(() => {
+    const objectUrls = objectUrlsRef.current;
+    return () => {
+      objectUrls.forEach(url => URL.revokeObjectURL(url));
+    };
+  }, []);
+
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (e.target.files && e.target.files.length > 0) {
+      addFiles(Array.from(e.target.files));
+    }
+    if (fileInputRef.current) fileInputRef.current.value = "";
+  };
+
+  const addFiles = async (files: File[]) => {
+    const newItems: UploadItem[] = [];
+
+    const skipped = files.filter((file) => !isAcceptedFile(file));
+    if (skipped.length > 0) {
+      window.alert(
+        `Skipped ${skipped.length} file${skipped.length === 1 ? "" : "s"} (${skipped.map((f) => f.name).slice(0, 3).join(", ")}${skipped.length > 3 ? ", …" : ""}). Only JPG, PNG, WEBP, AVIF and GIF photos are supported.`
+      );
+    }
+
+    for (const file of files.filter(isAcceptedFile)) {
+      const url = URL.createObjectURL(file);
+      objectUrlsRef.current.add(url);
+
+      // Read the photo's own metadata: GPS, date taken, camera settings, size.
+      const meta = await readPhotoMetadata(file);
+      const gps = meta.lat !== undefined && meta.lng !== undefined ? { lat: meta.lat, lng: meta.lng } : null;
+
+      newItems.push({
+        id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`,
+        file,
+        previewUrl: url,
+        name: file.name.replace(/\.[^.]+$/, "") || "",
+        date: meta.takenAt || new Date(file.lastModified || Date.now()).toISOString(),
+        location: gps ? `${gps.lat.toFixed(4)}, ${gps.lng.toFixed(4)}` : "",
+        coordinates: gps || undefined,
+        status: 'pending',
+        progress: 0,
+        meta,
+        collection: defaultCollection,
+      });
+    }
+
+    setItems(prev => [...prev, ...newItems]);
+  };
+
+  const handleDragOver = (e: React.DragEvent) => {
+    e.preventDefault();
+    setIsDragging(true);
+  };
+
+  const handleDragLeave = (e: React.DragEvent) => {
+    e.preventDefault();
+    setIsDragging(false);
+  };
+
+  const handleDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    setIsDragging(false);
+    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+      addFiles(Array.from(e.dataTransfer.files));
+    }
+  };
+
+  const removeItem = (id: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    const item = items.find(i => i.id === id);
+    if (item) {
+      URL.revokeObjectURL(item.previewUrl);
+      objectUrlsRef.current.delete(item.previewUrl);
+    }
+    setItems(prev => prev.filter(i => i.id !== id));
+    if (selectedId === id) setSelectedId(null);
+  };
+
+  const updateItem = <K extends keyof UploadItem>(id: string, field: K, value: UploadItem[K]) => {
+    setItems(prev => prev.map(item => item.id === id ? { ...item, [field]: value } : item));
+  };
+
+  const handleUploadAttempt = () => {
+    if (items.some(i => !i.location)) {
+      setShowWarning(true);
+    } else {
+      executeUpload();
+    }
+  };
+
+  // Upload via Server API Fallback (Bypasses CORS completely)
+  const uploadViaServer = (item: UploadItem): Promise<boolean> => {
+    return new Promise((resolve) => {
+      const coords = getEffectiveCoordinates(item);
+      const formData = new FormData();
+      formData.append('file', item.file);
+      formData.append('title', item.name || item.file.name);
+      formData.append('collectionSlug', item.collection || 'new-collection');
+      if (coords?.lat != null) formData.append('latitude', String(coords.lat));
+      if (coords?.lng != null) formData.append('longitude', String(coords.lng));
+      if (item.date) formData.append('takenAt', item.date);
+      for (const [field, value] of Object.entries(exifFields(item.meta))) {
+        if (value != null) formData.append(field, String(value));
+      }
+
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', '/api/upload/file', true);
+
+      xhr.upload.onprogress = (event) => {
+        if (event.lengthComputable) {
+          const percentComplete = Math.round((event.loaded / event.total) * 95);
+          updateItem(item.id, 'progress', Math.max(20, percentComplete));
+        }
+      };
+
+      xhr.onload = () => {
+        if (xhr.status >= 200 && xhr.status < 300) {
+          updateItem(item.id, 'progress', 100);
+          updateItem(item.id, 'status', 'success');
+          resolve(true);
+        } else {
+          try {
+            const res = JSON.parse(xhr.responseText);
+            updateItem(item.id, 'status', 'error');
+            updateItem(item.id, 'errorMessage', res.error || 'Server upload failed');
+          } catch {
+            updateItem(item.id, 'status', 'error');
+            updateItem(item.id, 'errorMessage', `Server HTTP ${xhr.status}`);
+          }
+          resolve(false);
+        }
+      };
+
+      xhr.onerror = () => {
+        updateItem(item.id, 'status', 'error');
+        updateItem(item.id, 'errorMessage', 'Network connection failed');
+        resolve(false);
+      };
+
+      xhr.send(formData);
+    });
+  };
+
+  const uploadSingleItem = (item: UploadItem): Promise<boolean> => {
+    return new Promise((resolve) => {
+      updateItem(item.id, 'status', 'uploading');
+      updateItem(item.id, 'progress', 10);
+      const coords = getEffectiveCoordinates(item);
+
+      // 1. Try Direct Presigned Upload
+      fetch('/api/upload/presign', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          fileName: item.file.name,
+          fileSize: item.file.size,
+          contentType: item.file.type || 'image/jpeg',
+        }),
+      })
+        .then(async (res) => {
+          if (!res.ok) {
+            const errData = await res.json().catch(() => ({}));
+            const error = new Error(errData.details || errData.error || 'Upload could not be started');
+            // 4xx means "not allowed" (limits, file type): retrying won't help.
+            (error as Error & { final?: boolean }).final = res.status < 500;
+            throw error;
+          }
+          return res.json();
+        })
+        .then(({ uploadUrl, r2Key, contentType }) => {
+          // 2. Direct PUT to R2
+          const xhr = new XMLHttpRequest();
+          xhr.open('PUT', uploadUrl, true);
+          xhr.setRequestHeader('Content-Type', contentType || item.file.type || 'image/jpeg');
+
+          xhr.upload.onprogress = (event) => {
+            if (event.lengthComputable) {
+              const percentComplete = Math.round((event.loaded / event.total) * 90);
+              updateItem(item.id, 'progress', Math.max(15, percentComplete));
+            }
+          };
+
+          xhr.onload = () => {
+            if (xhr.status >= 200 && xhr.status < 300) {
+              updateItem(item.id, 'progress', 95);
+
+              // 3. Commit Metadata
+              fetch('/api/upload/commit', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  title: item.name || item.file.name,
+                  fileName: item.file.name,
+                  r2Key,
+                  collectionSlug: item.collection || 'new-collection',
+                  latitude: coords?.lat ?? null,
+                  longitude: coords?.lng ?? null,
+                  takenAt: item.date,
+                  ...exifFields(item.meta),
+                }),
+              })
+                .then(async (commitRes) => {
+                  if (!commitRes.ok) {
+                    const commitErr = await commitRes.json().catch(() => ({}));
+                    throw new Error(commitErr.error || 'Database commit failed');
+                  }
+                  updateItem(item.id, 'progress', 100);
+                  updateItem(item.id, 'status', 'success');
+                  resolve(true);
+                })
+                .catch((commitErr) => {
+                  updateItem(item.id, 'status', 'error');
+                  updateItem(item.id, 'errorMessage', commitErr.message);
+                  resolve(false);
+                });
+            } else {
+              console.warn(`Direct R2 upload returned ${xhr.status}. Falling back to server route...`);
+              uploadViaServer(item).then(resolve);
+            }
+          };
+
+          xhr.onerror = () => {
+            console.warn('Direct R2 browser upload CORS/Network error. Triggering server upload fallback...');
+            uploadViaServer(item).then(resolve);
+          };
+
+          xhr.send(item.file);
+        })
+        .catch((err) => {
+          if (err.final) {
+            updateItem(item.id, 'status', 'error');
+            updateItem(item.id, 'errorMessage', err.message);
+            resolve(false);
+          } else {
+            console.warn('Presign error. Falling back to server upload route...', err);
+            uploadViaServer(item).then(resolve);
+          }
+        });
+    });
+  };
+
+  const executeUpload = async () => {
+    setShowWarning(false);
+    setIsUploadingGlobal(true);
+
+    const pendingItems = items.filter(i => i.status !== 'success');
+    let uploadedCount = 0;
+    for (const item of pendingItems) {
+      if (await uploadSingleItem(item)) uploadedCount += 1;
+    }
+
+    setIsUploadingGlobal(false);
+    // Show the new photos on the map, in collections and in the usage bars.
+    if (uploadedCount > 0) onUploaded?.();
+
+    setItems(currentItems => {
+      const remainingErrors = currentItems.filter(i => i.status === 'error');
+      if (remainingErrors.length === 0) {
+        setTimeout(() => {
+          setItems([]);
+          setSelectedId(null);
+          onClose();
+        }, 1200);
+      }
+      return currentItems;
+    });
+  };
+
+  const handleCloseClick = () => {
+    if (items.length > 0) {
+      setShowDiscardWarning(true);
+    } else {
+      handleForceClose();
+    }
+  };
+
+  const handleForceClose = () => {
+    setItems([]);
+    setSelectedId(null);
+    setShowWarning(false);
+    setShowDiscardWarning(false);
+    setIsUploadingGlobal(false);
+    onClose();
+  };
+
+  const selectedItem = items.find(i => i.id === selectedId);
+
+  // Opening a photo centers the mini map on its location (or the world).
+  const selectItem = (item: UploadItem) => {
+    const coords = getEffectiveCoordinates(item);
+    setViewState(coords ? { longitude: coords.lng, latitude: coords.lat, zoom: 4 } : { longitude: 0, latitude: 20, zoom: 1 });
+    setSelectedId(item.id);
+  };
+
+  if (!isOpen || !mounted) return null;
+
+  return createPortal(
+    <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 sm:p-6 bg-background/60 backdrop-blur-sm animate-in fade-in duration-200">
+      <div role="dialog" aria-modal="true" aria-label="Upload photos" className="relative bg-card w-full max-w-4xl max-h-[90dvh] rounded-xl shadow-2xl border border-border flex flex-col overflow-hidden">
+        
+        {/* Missing Location Warning Overlay */}
+        {showWarning && (
+          <div className="absolute inset-0 z-50 bg-background/80 backdrop-blur-sm flex items-center justify-center p-6 animate-in fade-in">
+            <div className="bg-card border border-border rounded-xl shadow-2xl p-8 max-w-md w-full text-center flex flex-col items-center">
+              <div className="w-16 h-16 bg-destructive/10 text-destructive rounded-full flex items-center justify-center mb-6">
+                <AlertCircle size={32} />
+              </div>
+              <h3 className="text-2xl font-bold mb-2 tracking-tight">Missing Locations</h3>
+              <p className="text-muted-foreground mb-8 leading-relaxed">
+                Some photos don&apos;t have a location set. They won&apos;t appear on the interactive globe. Are you sure you want to proceed?
+              </p>
+              <div className="flex gap-4 w-full">
+                <button 
+                  onClick={() => setShowWarning(false)}
+                  className="flex-1 py-2.5 rounded-lg border border-border font-medium hover:bg-muted transition-colors"
+                >
+                  Go Back
+                </button>
+                <button 
+                  onClick={executeUpload}
+                  className="flex-1 py-2.5 rounded-lg bg-foreground text-background font-medium hover:opacity-90 transition-opacity"
+                >
+                  Proceed Anyway
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Discard Warning Overlay */}
+        {showDiscardWarning && (
+          <div className="absolute inset-0 z-50 bg-background/80 backdrop-blur-sm flex items-center justify-center p-6 animate-in fade-in">
+            <div className="bg-card border border-border rounded-xl shadow-2xl p-8 max-w-md w-full text-center flex flex-col items-center">
+              <div className="w-16 h-16 bg-destructive/10 text-destructive rounded-full flex items-center justify-center mb-6">
+                <AlertCircle size={32} />
+              </div>
+              <h3 className="text-2xl font-bold mb-2 tracking-tight">Discard Uploads?</h3>
+              <p className="text-muted-foreground mb-8 leading-relaxed">
+                You have unsaved photos staged for upload. Are you sure you want to discard them?
+              </p>
+              <div className="flex gap-4 w-full">
+                <button 
+                  onClick={() => setShowDiscardWarning(false)}
+                  className="flex-1 py-2.5 rounded-lg border border-border font-medium hover:bg-muted transition-colors"
+                >
+                  Cancel
+                </button>
+                <button 
+                  onClick={handleForceClose}
+                  className="flex-1 py-2.5 rounded-lg bg-destructive text-destructive-foreground font-medium hover:opacity-90 transition-opacity"
+                >
+                  Discard All
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Minimal Header */}
+        <div className="flex items-center justify-between p-4 border-b border-border bg-muted/10 shrink-0">
+          <div className="flex items-center gap-3">
+            {selectedId ? (
+              <button 
+                onClick={() => setSelectedId(null)}
+                className="p-1.5 hover:bg-muted rounded-md transition-colors flex items-center gap-1 text-sm font-medium"
+              >
+                <ChevronLeft size={16} /> Gallery
+              </button>
+            ) : (
+              <h2 className="text-lg font-semibold tracking-tight px-2">Upload Photos</h2>
+            )}
+          </div>
+          <button 
+            disabled={isUploadingGlobal}
+            onClick={handleCloseClick} 
+            className="p-1.5 hover:bg-muted rounded-md transition-colors text-muted-foreground hover:text-foreground disabled:opacity-50"
+          >
+            <X size={18} />
+          </button>
+        </div>
+
+        {/* Main Content */}
+        <div className="overflow-y-auto flex flex-col bg-background relative min-h-[40vh]">
+          {items.length === 0 ? (
+            // Dropzone Empty State
+            <div 
+              className={`flex-1 flex flex-col items-center justify-center p-12 transition-colors cursor-pointer ${
+                isDragging ? 'bg-accent/5' : 'hover:bg-muted/30'
+              }`}
+              onClick={() => fileInputRef.current?.click()}
+              onDragOver={handleDragOver}
+              onDragLeave={handleDragLeave}
+              onDrop={handleDrop}
+            >
+              <div className="w-16 h-16 rounded-full bg-muted flex items-center justify-center mb-4 text-muted-foreground">
+                <Plus size={24} />
+              </div>
+              <p className="text-lg font-medium">Click or drag photos here</p>
+              <p className="text-xs text-muted-foreground/80 mt-1.5 max-w-md text-center">
+                Supports JPG, PNG, WEBP, AVIF and GIF
+              </p>
+            </div>
+          ) : selectedItem ? (
+            // Minimal Configuration View
+            <div className="p-6 md:p-8 flex flex-col md:flex-row gap-8 lg:gap-12 animate-in fade-in slide-in-from-right-4 duration-300">
+              <div className="w-full md:w-1/2 flex flex-col items-center justify-start gap-4">
+                <div className="relative w-full aspect-square max-w-sm rounded-lg overflow-hidden border border-border bg-muted/20">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img src={selectedItem.previewUrl} alt={selectedItem.name} className="w-full h-full object-contain" />
+                </div>
+              </div>
+              
+              <div className="w-full md:w-1/2 flex flex-col gap-8 max-w-md">
+                <div className="space-y-6">
+                  {/* Title */}
+                  <div className="space-y-1">
+                    <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Title</label>
+                    <input 
+                      type="text" 
+                      value={selectedItem.name}
+                      disabled={isUploadingGlobal}
+                      onChange={(e) => updateItem(selectedItem.id, 'name', e.target.value)}
+                      className="w-full bg-transparent border-b border-border px-0 py-2 outline-none focus:border-foreground transition-colors text-base font-medium disabled:opacity-50" 
+                      placeholder="Name this photo"
+                    />
+                  </div>
+
+                  {/* Collection */}
+                  <div className="space-y-1">
+                    <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Collection</label>
+                    <input 
+                      type="text" 
+                      value={selectedItem.collection || ""}
+                      disabled={isUploadingGlobal}
+                      onChange={(e) => updateItem(selectedItem.id, 'collection', e.target.value)}
+                      className="w-full bg-transparent border-b border-border px-0 py-2 outline-none focus:border-foreground transition-colors text-base font-medium disabled:opacity-50" 
+                      placeholder="New collection (default)"
+                    />
+                  </div>
+                  
+                  {/* Custom Date Picker */}
+                  <div className="space-y-1 relative">
+                    <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Date</label>
+                    <div 
+                      className="w-full border-b border-border px-0 py-2 cursor-pointer flex items-center gap-2 hover:border-foreground transition-colors group"
+                      onClick={() => !isUploadingGlobal && setIsCalendarOpen(!isCalendarOpen)}
+                    >
+                      <Calendar size={16} className="text-muted-foreground group-hover:text-foreground transition-colors" />
+                      <span className="text-base font-medium">
+                        {selectedItem.date ? format(parseISO(selectedItem.date), 'MMMM do, yyyy') : 'Select date'}
+                      </span>
+                    </div>
+                    
+                    {isCalendarOpen && (
+                      <>
+                        <div className="fixed inset-0 z-40" onClick={() => setIsCalendarOpen(false)} />
+                        <div className="absolute top-full left-0 mt-2 z-50 bg-card border border-border rounded-xl shadow-xl p-3 animate-in fade-in slide-in-from-top-2">
+                          <style>{`
+                            .rdp-root { 
+                              --rdp-accent-color: var(--foreground) !important; 
+                              --rdp-accent-background-color: var(--muted) !important;
+                              --rdp-day-height: 32px !important;
+                              --rdp-day-width: 32px !important;
+                              --rdp-day_button-height: 28px !important;
+                              --rdp-day_button-width: 28px !important;
+                              --rdp-nav_button-height: 24px !important;
+                              --rdp-nav_button-width: 24px !important;
+                              margin: 0 !important; 
+                              font-size: 0.75rem !important;
+                            }
+                            .rdp-root .rdp-day_button {
+                              border-radius: 6px !important;
+                            }
+                            .rdp-root .rdp-selected .rdp-day_button {
+                              background-color: var(--foreground) !important;
+                              color: var(--background) !important;
+                            }
+                            .rdp-root .rdp-day_button:hover:not([disabled]):not(.rdp-selected .rdp-day_button) {
+                              background-color: var(--muted) !important;
+                              color: var(--foreground) !important;
+                            }
+                          `}</style>
+                          <DayPicker
+                            mode="single"
+                            defaultMonth={selectedItem.date ? parseISO(selectedItem.date) : undefined}
+                            selected={selectedItem.date ? parseISO(selectedItem.date) : undefined}
+                            onSelect={(date) => {
+                              if (date) {
+                                updateItem(selectedItem.id, 'date', date.toISOString());
+                                setIsCalendarOpen(false);
+                              }
+                            }}
+                          />
+                        </div>
+                      </>
+                    )}
+                  </div>
+
+                  {/* Location & Mini Map */}
+                  <div className="space-y-3">
+                    <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider flex items-center justify-between">
+                      Location
+                      {!selectedItem.location && <span className="text-destructive flex items-center gap-1"><AlertCircle size={12}/> Required</span>}
+                      {selectedItem.location && <span className="text-green-600 flex items-center gap-1"><CheckCircle2 size={12}/> Set</span>}
+                    </label>
+                    
+                    <input 
+                      type="text" 
+                      value={selectedItem.location}
+                      disabled={isUploadingGlobal}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        updateItem(selectedItem.id, 'location', val);
+                        
+                        const parts = val.split(',').map(s => s.trim());
+                        if (parts.length === 2) {
+                          const lat = parseFloat(parts[0]);
+                          const lng = parseFloat(parts[1]);
+                          if (!isNaN(lat) && !isNaN(lng) && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180) {
+                            updateItem(selectedItem.id, 'coordinates', { lat, lng });
+                            setViewState(prev => ({ ...prev, latitude: lat, longitude: lng }));
+                          }
+                        }
+                      }}
+                      className="w-full bg-transparent border-b border-border px-0 py-2 outline-none focus:border-foreground transition-colors text-base disabled:opacity-50" 
+                      placeholder="e.g. 35.6895, 139.6917"
+                    />
+
+                    <div className="w-full h-48 rounded-lg overflow-hidden border border-border shadow-inner relative group bg-muted/20">
+                      <div className="absolute top-2 right-2 z-10 flex bg-background/90 backdrop-blur-md rounded-md p-0.5 border border-border shadow-sm">
+                        <button 
+                          onClick={(e) => { e.preventDefault(); setMapStyle('mapbox://styles/mapbox/light-v11'); }}
+                          className={`px-2 py-1 text-[10px] font-bold rounded transition-colors ${mapStyle.includes('light') ? 'bg-foreground text-background' : 'text-muted-foreground hover:text-foreground'}`}
+                        >
+                          MAP
+                        </button>
+                        <button 
+                          onClick={(e) => { e.preventDefault(); setMapStyle('mapbox://styles/mapbox/satellite-v9'); }}
+                          className={`px-2 py-1 text-[10px] font-bold rounded transition-colors ${mapStyle.includes('satellite') ? 'bg-foreground text-background' : 'text-muted-foreground hover:text-foreground'}`}
+                        >
+                          SATELLITE
+                        </button>
+                      </div>
+
+                      <Map
+                        {...viewState}
+                        onMove={evt => setViewState(evt.viewState)}
+                        onMoveEnd={evt => {
+                          // Only a move made by the user sets the location;
+                          // the map re-centering itself must not invent one.
+                          if (!evt.originalEvent) return;
+                          const lat = evt.viewState.latitude;
+                          const lng = evt.viewState.longitude;
+                          updateItem(selectedItem.id, 'coordinates', { lat, lng });
+                          updateItem(selectedItem.id, 'location', `${lat.toFixed(4)}, ${lng.toFixed(4)}`);
+                        }}
+                        mapStyle={mapStyle}
+                        mapboxAccessToken={process.env.NEXT_PUBLIC_MAPBOX_TOKEN}
+                        renderWorldCopies={false}
+                        projection="mercator"
+                        onLoad={(e) => {
+                          const map = e.target;
+                          map.getStyle()?.layers.forEach((l) => {
+                            const isClutter = l.id.includes('label') || l.id.includes('road') || l.id.includes('poi');
+                            if (isClutter) map.setLayoutProperty(l.id, 'visibility', 'none');
+                          });
+                        }}
+                      />
+                      
+                      {/* Fixed Center Pin Overlay */}
+                      <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-[100%] pointer-events-none z-20 pb-0.5 text-destructive drop-shadow-md">
+                        <MapPin size={28} fill="currentColor" stroke="white" strokeWidth={1.5} />
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          ) : (
+            // Minimal Dense Gallery
+            <div className="p-4 sm:p-6">
+              <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 gap-3 auto-rows-max">
+                {items.map(item => (
+                  <div 
+                    key={item.id} 
+                    className="group relative aspect-square rounded-md overflow-hidden bg-muted/20 border border-transparent hover:border-border cursor-pointer transition-all hover:shadow-md"
+                    onClick={() => !isUploadingGlobal && selectItem(item)}
+                  >
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img src={item.previewUrl} alt={item.name} className="w-full h-full object-cover" />
+                    
+                    {/* Uploading Real-Time Progress Overlay */}
+                    {item.status === 'uploading' && (
+                      <div className="absolute inset-0 bg-black/70 flex flex-col items-center justify-center p-2 z-20">
+                        <Loader2 size={20} className="text-white animate-spin mb-1" />
+                        <span className="text-white text-[10px] font-bold">{item.progress || 0}%</span>
+                        <div className="w-4/5 h-1 bg-white/30 rounded-full mt-1.5 overflow-hidden">
+                          <div 
+                            className="h-full bg-white transition-all duration-150" 
+                            style={{ width: `${item.progress || 0}%` }}
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Success Overlay */}
+                    {item.status === 'success' && (
+                      <div className="absolute inset-0 bg-green-950/60 flex items-center justify-center z-20 animate-in fade-in">
+                        <CheckCircle2 size={24} className="text-green-400" />
+                      </div>
+                    )}
+
+                    {/* Error Overlay */}
+                    {item.status === 'error' && (
+                      <div className="absolute inset-0 bg-destructive/90 flex flex-col items-center justify-center p-2 z-20 text-white text-center">
+                        <AlertCircle size={18} className="mb-1" />
+                        <span className="text-[9px] font-medium line-clamp-2 px-1 mb-1">{item.errorMessage || 'Upload failed'}</span>
+                        {(item.errorMessage?.includes('limit') || item.errorMessage?.includes('quota') || item.errorMessage?.includes('Quota')) && (
+                          <button
+                            onClick={(e) => { e.stopPropagation(); setIsPricingModalOpen(true); }}
+                            className="mt-1 px-2 py-0.5 bg-white text-destructive rounded text-[9px] font-bold hover:bg-white/90 transition-opacity flex items-center gap-1 shadow-sm"
+                          >
+                            <Zap size={10} /> Upgrade
+                          </button>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Hover Edit Overlay */}
+                    {item.status === 'pending' && (
+                      <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center backdrop-blur-[2px]">
+                        <div className="flex items-center gap-1.5 text-white bg-black/50 px-2 py-1 rounded text-xs font-medium">
+                          <Edit2 size={12} /> Edit
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Location Warning */}
+                    {item.status === 'pending' && !item.location && (
+                      <div className="absolute top-1.5 left-1.5 text-destructive bg-background shadow-sm rounded-full p-0.5" title="Location missing">
+                        <AlertCircle size={14} />
+                      </div>
+                    )}
+
+                    {/* Delete */}
+                    {!isUploadingGlobal && item.status !== 'uploading' && (
+                      <button 
+                        onClick={(e) => removeItem(item.id, e)}
+                        aria-label={`Remove ${item.name || "photo"}`}
+                        className="absolute top-1.5 right-1.5 p-1 bg-black/50 text-white rounded hover:bg-destructive transition-colors opacity-0 group-hover:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100 z-30"
+                      >
+                        <X size={14} />
+                      </button>
+                    )}
+                  </div>
+                ))}
+                
+                {/* Add More Tile */}
+                {!isUploadingGlobal && (
+                  <div 
+                    onClick={() => fileInputRef.current?.click()}
+                    className="aspect-square rounded-md border border-dashed border-border flex flex-col items-center justify-center text-muted-foreground hover:bg-muted/50 hover:text-foreground transition-colors cursor-pointer"
+                  >
+                    <Plus size={24} />
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Minimal Footer - Only visible if items exist */}
+        {items.length > 0 && (
+          <div className="p-4 border-t border-border flex items-center justify-between bg-muted/10 shrink-0">
+            <div className="text-xs font-medium px-1 flex gap-4">
+              {!selectedItem ? (
+                <>
+                  <span className="text-foreground">{items.length} photo{items.length !== 1 ? 's' : ''}</span>
+                  {items.filter(i => !i.location).length > 0 && (
+                    <span className="text-destructive flex items-center gap-1">
+                      <AlertCircle size={12}/> {items.filter(i => !i.location).length} missing location
+                    </span>
+                  )}
+                </>
+              ) : (
+                <span className="text-muted-foreground">Configuring {selectedItem.name || 'photo'}</span>
+              )}
+            </div>
+            <div className="flex gap-2">
+              {!selectedItem ? (
+                <button 
+                  disabled={isUploadingGlobal || items.length === 0}
+                  onClick={handleUploadAttempt} 
+                  className="px-6 py-2 text-sm font-semibold bg-foreground text-background rounded-lg hover:opacity-90 transition-opacity flex items-center gap-2 shadow-sm disabled:opacity-50"
+                >
+                  {isUploadingGlobal ? (
+                    <>
+                      <Loader2 size={16} className="animate-spin" /> Uploading...
+                    </>
+                  ) : (
+                    <>
+                      <Upload size={16} /> Upload All
+                    </>
+                  )}
+                </button>
+              ) : (
+                <button 
+                  onClick={() => setSelectedId(null)} 
+                  className="px-6 py-2 text-sm font-semibold bg-foreground text-background rounded-lg hover:opacity-90 transition-opacity"
+                >
+                  Done
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+      
+      {/* Hidden File Input */}
+      <input 
+        type="file" 
+        multiple 
+        accept={ACCEPT_ATTRIBUTE} 
+        className="hidden" 
+        ref={fileInputRef}
+        onChange={handleFileChange}
+      />
+      <PricingModal
+        isOpen={isPricingModalOpen}
+        onClose={() => setIsPricingModalOpen(false)}
+      />
+    </div>,
+    document.body
+  );
+}

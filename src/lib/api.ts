@@ -1,0 +1,28 @@
+import "server-only";
+import { NextResponse } from "next/server";
+import { createClient } from "@/lib/supabase/server";
+
+export function jsonError(status: number, error: string, extra?: Record<string, unknown>) {
+  return NextResponse.json({ error, ...extra }, { status });
+}
+
+/** The Supabase client for this request and the signed-in user (or null). */
+export async function getRequestUser() {
+  const supabase = await createClient();
+  const { data, error } = await supabase.auth.getUser();
+  return { supabase, user: error ? null : data.user };
+}
+
+/** Request body as an object, or null if it isn't valid JSON. */
+export async function readJson(req: Request): Promise<Record<string, unknown> | null> {
+  try {
+    const body = await req.json();
+    return body && typeof body === "object" && !Array.isArray(body) ? (body as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function errorMessage(err: unknown, fallback: string): string {
+  return err instanceof Error && err.message ? err.message : fallback;
+}

@@ -1,6 +1,16 @@
 @import "tailwindcss";
 
 @custom-variant dark (&:is(.dark *));
+/* Side-by-side layouts: laptops, and any landscape screen at least 640px wide
+   (phones held sideways, small e-paper panels). */
+@custom-variant wide {
+  @media (min-width: 1024px) {
+    @slot;
+  }
+  @media (orientation: landscape) and (min-width: 640px) {
+    @slot;
+  }
+}
 
 @theme {
   --font-sans: var(--font-sans);
@@ -12,6 +22,8 @@
   --color-card-foreground: var(--card-foreground);
   --color-border: var(--border);
   --color-accent: var(--accent);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
 }
 
 :root {
@@ -23,6 +35,12 @@
   --muted-foreground: #6c757d;
   --border: #dee2e6;
   --accent: #adb5bd;
+  --destructive: #dc2626;
+  --destructive-foreground: #ffffff;
+  /* Header and footer sizes; the map and sign-in screens fill the space between. */
+  --header-h: max(9dvh, 3.5rem);
+  --footer-h: max(7dvh, 2.75rem);
+  --stage-h: calc(100dvh - var(--header-h) - var(--footer-h));
 }
 
 .dark {

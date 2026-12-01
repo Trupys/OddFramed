@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      # The build pre-renders every page, so it needs data. It uses the fixture
+      # data in tests/fixtures via a mock Supabase, never the real database.
+      - name: Build against fixture data
+        env:
+          NEXT_PUBLIC_SUPABASE_URL: http://127.0.0.1:54329
+          NEXT_PUBLIC_SUPABASE_ANON_KEY: ci-anon-key
+          NEXT_PUBLIC_MAPBOX_TOKEN: pk.ci-placeholder
+          NEXT_TELEMETRY_DISABLED: "1"
+        run: |
+          node tests/mock-supabase.mjs &
+          for i in $(seq 1 20); do curl -sf http://127.0.0.1:54329/health && break; sleep 0.5; done
+          npm run build
+
+      # Visual (screenshot) tests run locally with `npm run test:visual`: their
+      # approved screenshots are rendered on macOS and would differ on Linux.

@@ -1,16 +1,24 @@
-import { notFound } from "next/navigation";
-import { getGalleryData } from "@/lib/gallery-provider";
-import { Gallery } from "@/components/gallery/Gallery";
+import { notFound, redirect } from "next/navigation";
+import { getGalleryData, toCollectionOptions } from "@/lib/gallery-provider";
+import { getSessionUser } from "@/lib/supabase/server";
+import { SingleCollectionClient, type PhotoSort } from "@/components/collections/SingleCollectionClient";
 
 interface CollectionPageProps {
   params: Promise<{
     slug: string;
   }>;
+  searchParams: Promise<{
+    sort?: string | string[];
+  }>;
 }
+
+const SORTS: PhotoSort[] = ["newest", "oldest", "title", "camera"];
 
 export async function generateMetadata({ params }: CollectionPageProps) {
   const { slug } = await params;
-  const { collections } = await getGalleryData();
+  const user = await getSessionUser();
+  if (!user) return { title: "OddFramed" };
+  const { collections } = await getGalleryData(user.id);
   const collection = collections.find((c) => c.slug === slug);
   if (!collection) return { title: "Collection Not Found" };
 
@@ -20,27 +28,30 @@ export async function generateMetadata({ params }: CollectionPageProps) {
   };
 }
 
-export default async function CollectionDetailPage({ params }: CollectionPageProps) {
+export default async function CollectionDetailPage({ params, searchParams }: CollectionPageProps) {
   const { slug } = await params;
-  const { collections } = await getGalleryData();
+  const { sort } = await searchParams;
+  const user = await getSessionUser();
+  if (!user) redirect("/");
+
+  const { collections } = await getGalleryData(user.id);
   const collection = collections.find((c) => c.slug === slug);
 
   if (!collection) {
     notFound();
   }
 
+  const sortBy = SORTS.find((s) => s === sort) ?? "newest";
+
   return (
-    <div className="pt-14 pb-14">
+    <div className="pt-10 pb-14">
       <div className="container mx-auto px-4 lg:px-8">
-        <Gallery images={collection.images} startAtTop={true} />
+        <SingleCollectionClient
+          initialImages={collection.images}
+          sort={sortBy}
+          collections={toCollectionOptions(collections)}
+        />
       </div>
     </div>
   );
-}
-
-export async function generateStaticParams() {
-  const { collections } = await getGalleryData();
-  return collections.map((collection) => ({
-    slug: collection.slug,
-  }));
 }

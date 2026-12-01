@@ -1,0 +1,364 @@
+// Stand-in for Supabase (REST + Auth) and Cloudflare R2 (S3 API), used by the
+// tests and CI so they never touch the real database or bucket. It is stateful:
+// uploads, renames and deletes change it until POST /__reset.
+//
+//   node tests/mock-supabase.mjs
+//     Supabase on http://127.0.0.1:54329   (REST, Auth, fixture images)
+//     R2 / S3  on http://127.0.0.1:54331   (path style: /<bucket>/<key>)
+//
+// Logged-in users are simulated with fixed access tokens (see TOKENS below);
+// tests put them in the Supabase session cookie.
+import { createServer } from "node:http";
+import { readFileSync, existsSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { randomUUID } from "node:crypto";
+import path from "node:path";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const port = Number(process.env.MOCK_SUPABASE_PORT ?? 54329);
+const s3Port = Number(process.env.MOCK_R2_PORT ?? 54331);
+const origin = `http://127.0.0.1:${port}`;
+const fixtures = JSON.parse(readFileSync(path.join(here, "fixtures/data.json"), "utf8"));
+
+const OWNER_ID = fixtures.users[0].id;
+export const TOKENS = {
+  "test-access-token-u1": fixtures.users[0].id,
+  "test-access-token-u2": fixtures.users[1].id,
+};
+
+// ---------------------------------------------------------------- state
+let db;
+let objects; // R2: "bucket/key" -> { body, contentType }
+
+function reset() {
+  const photos = fixtures.photos.map(({ image, ...row }) => ({
+    ...row,
+    user_id: OWNER_ID,
+    file_name: image,
+    r2_key: `photos/${OWNER_ID}/${row.id}_${image}`,
+    public_url: `${origin}/images/${image}`,
+  }));
+  const users = fixtures.users.map((u) => ({
+    ...u,
+    storage_used: photos.filter((p) => p.user_id === u.id).reduce((sum, p) => sum + (p.file_size || 0), 0),
+  }));
+  db = {
+    users: users.map((u) => ({ free_uploads_blocked: false, ...u })),
+    collections: fixtures.collections.map((c) => ({ user_id: OWNER_ID, ...c })),
+    photos,
+    signup_ips: [],
+  };
+  objects = new Map();
+}
+reset();
+
+const UNIQUE = { collections: [["user_id", "slug"]], photos: [["r2_key"]], users: [["id"]], signup_ips: [["user_id"]] };
+
+// ---------------------------------------------------------------- helpers
+function cors(req, res) {
+  res.setHeader("access-control-allow-origin", req.headers.origin ?? "*");
+  res.setHeader("access-control-allow-credentials", "true");
+  res.setHeader("access-control-allow-methods", "GET,POST,PATCH,PUT,DELETE,HEAD,OPTIONS");
+  res.setHeader("access-control-allow-headers", req.headers["access-control-request-headers"] ?? "*");
+  res.setHeader("access-control-expose-headers", "content-range, etag, content-length, content-type");
+}
+
+function send(res, status, body, headers = {}) {
+  const isBuffer = Buffer.isBuffer(body);
+  if (body !== undefined && !isBuffer && typeof body !== "string") {
+    headers["content-type"] ??= "application/json; charset=utf-8";
+    body = JSON.stringify(body);
+  }
+  res.writeHead(status, headers);
+  res.end(body);
+}
+
+async function readBody(req) {
+  const chunks = [];
+  for await (const chunk of req) chunks.push(chunk);
+  return Buffer.concat(chunks);
+}
+
+function userFromRequest(req) {
+  const auth = req.headers.authorization ?? "";
+  const token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
+  let id = TOKENS[token];
+  if (!id && token.split(".").length === 3) {
+    // Unsigned test JWT made by tests/helpers.ts: trust its "sub" claim.
+    try {
+      id = JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString()).sub;
+    } catch {
+      id = undefined;
+    }
+  }
+  return id ? db.users.find((u) => u.id === id) ?? null : null;
+}
+
+function authUser(u) {
+  return {
+    id: u.id,
+    aud: "authenticated",
+    role: "authenticated",
+    email: u.email,
+    app_metadata: { provider: "google", providers: ["google"] },
+    user_metadata: { full_name: u.full_name, avatar_url: u.avatar_url },
+    created_at: u.created_at,
+    updated_at: u.updated_at,
+  };
+}
+
+// PostgREST filters: col=eq.x, neq, gt, gte, lt, lte, is.null, in.(a,b)
+const RESERVED = new Set(["select", "order", "offset", "limit", "columns", "on_conflict"]);
+function matches(row, params) {
+  for (const [col, expr] of params) {
+    if (RESERVED.has(col)) continue;
+    const dot = expr.indexOf(".");
+    let op = expr.slice(0, dot);
+    let value = expr.slice(dot + 1);
+    let negate = false;
+    if (op === "not") {
+      negate = true;
+      const d2 = value.indexOf(".");
+      op = value.slice(0, d2);
+      value = value.slice(d2 + 1);
+    }
+    const cell = row[col];
+    let ok;
+    switch (op) {
+      case "eq": ok = cell != null && String(cell) === value; break;
+      case "neq": ok = cell == null || String(cell) !== value; break;
+      case "gt": ok = cell != null && cell > coerce(value); break;
+      case "gte": ok = cell != null && cell >= coerce(value); break;
+      case "lt": ok = cell != null && cell < coerce(value); break;
+      case "lte": ok = cell != null && cell <= coerce(value); break;
+      case "is": ok = value === "null" ? cell == null : String(cell) === value; break;
+      case "in": ok = value.replace(/^\(|\)$/g, "").split(",").map((v) => v.replace(/^"|"$/g, "")).includes(String(cell)); break;
+      default: throw new Error(`mock: unsupported filter operator "${op}"`);
+    }
+    if (negate ? ok : !ok) return false;
+  }
+  return true;
+}
+const coerce = (v) => (v !== "" && !isNaN(Number(v)) ? Number(v) : v);
+
+function applyOrder(rows, order) {
+  if (!order) return rows;
+  const keys = order.split(",").map((part) => {
+    const [col, dir = "asc"] = part.split(".");
+    return { col, desc: dir === "desc" };
+  });
+  return [...rows].sort((a, b) => {
+    for (const { col, desc } of keys) {
+      const x = a[col], y = b[col];
+      if (x === y) continue;
+      if (x == null) return 1;
+      if (y == null) return -1;
+      const cmp = x < y ? -1 : 1;
+      return desc ? -cmp : cmp;
+    }
+    return 0;
+  });
+}
+
+function violatesUnique(table, candidate, ignore) {
+  for (const cols of UNIQUE[table] ?? []) {
+    const clash = db[table].find(
+      (row) => row !== ignore && cols.every((c) => row[c] != null && row[c] === candidate[c]),
+    );
+    if (clash) return cols.join(", ");
+  }
+  return null;
+}
+
+function respondRows(req, res, rows, { status = 200, total } = {}) {
+  const wantsObject = (req.headers.accept ?? "").includes("application/vnd.pgrst.object+json");
+  const headers = {};
+  if (total !== undefined) headers["content-range"] = `${rows.length ? 0 : "*"}-${Math.max(rows.length - 1, 0)}/${total}`;
+  if (wantsObject) {
+    if (rows.length !== 1) {
+      return send(res, 406, { code: "PGRST116", message: "JSON object requested, multiple (or no) rows returned", details: `The result contains ${rows.length} rows`, hint: null }, headers);
+    }
+    return send(res, status, rows[0], headers);
+  }
+  return send(res, status, rows, headers);
+}
+
+// Mirrors the storage_used triggers in supabase/migrations.
+function adjustStorage(userId, delta) {
+  const user = db.users.find((u) => u.id === userId);
+  if (user) user.storage_used = Math.max(0, (user.storage_used || 0) + delta);
+}
+
+// ---------------------------------------------------------------- Supabase
+async function handleSupabase(req, res) {
+  const url = new URL(req.url ?? "/", origin);
+  const p = url.pathname;
+
+  if (p === "/health") return send(res, 200, { ok: true });
+  if (p === "/__reset" && req.method === "POST") { reset(); return send(res, 200, { ok: true }); }
+  if (p === "/__state") return send(res, 200, { ...db, objects: [...objects.keys()] });
+  if (p === "/__seed" && req.method === "POST") {
+    const { table, rows } = JSON.parse((await readBody(req)).toString() || "{}");
+    db[table].push(...rows);
+    return send(res, 200, { ok: true });
+  }
+
+  if (p.startsWith("/images/")) {
+    const file = path.join(here, "fixtures/images", path.basename(p));
+    if (!existsSync(file)) return send(res, 404, { error: "not found" });
+    return send(res, 200, readFileSync(file), { "content-type": "image/jpeg", "cache-control": "public, max-age=31536000" });
+  }
+
+  // ---- Auth (GoTrue)
+  if (p === "/auth/v1/user") {
+    const user = userFromRequest(req);
+    if (!user) return send(res, 401, { code: 401, error_code: "bad_jwt", msg: "invalid JWT: token is missing or invalid" });
+    return send(res, 200, authUser(user));
+  }
+  if (p === "/auth/v1/logout") return send(res, 204);
+
+  // Google sign-in finishing: "newuser-<n>" codes create a brand-new account
+  // (like the on_auth_user_created trigger), any other code is rejected.
+  if (p === "/auth/v1/token" && url.searchParams.get("grant_type") === "pkce") {
+    const { auth_code, code_verifier } = JSON.parse((await readBody(req)).toString() || "{}");
+    const match = /^newuser-(\d{1,6})$/.exec(auth_code ?? "");
+    if (!code_verifier || !match) return send(res, 400, { code: 400, error_code: "bad_code_verifier", msg: "invalid flow state" });
+    const id = `33333333-3333-4333-8333-${match[1].padStart(12, "0")}`;
+    let user = db.users.find((u) => u.id === id);
+    if (!user) {
+      const now = new Date().toISOString();
+      user = { id, email: `newuser${match[1]}@example.com`, full_name: `New User ${match[1]}`, avatar_url: null, plan: "free", storage_used: 0, stripe_customer_id: null, stripe_subscription_id: null, free_uploads_blocked: false, created_at: now, updated_at: now };
+      db.users.push(user);
+    }
+    const b64 = (v) => Buffer.from(JSON.stringify(v)).toString("base64url");
+    const exp = Math.floor(Date.now() / 1000) + 3600;
+    return send(res, 200, {
+      access_token: `${b64({ alg: "HS256", typ: "JWT" })}.${b64({ sub: id, role: "authenticated", aud: "authenticated", exp, email: user.email, user_metadata: { full_name: user.full_name, avatar_url: user.avatar_url } })}.test`,
+      token_type: "bearer",
+      expires_in: 3600,
+      expires_at: exp,
+      refresh_token: `refresh-${id}`,
+      user: authUser(user),
+    });
+  }
+  if (p.startsWith("/auth/v1/")) return send(res, 400, { code: 400, error_code: "not_supported_in_mock", msg: "not supported by the mock" });
+
+  // ---- RPC used by the pre-fix code (storage counter)
+  if (p === "/rest/v1/rpc/increment_user_storage") {
+    const { p_user_id, p_bytes } = JSON.parse((await readBody(req)).toString() || "{}");
+    adjustStorage(p_user_id, Number(p_bytes) || 0);
+    return send(res, 204);
+  }
+
+  const match = p.match(/^\/rest\/v1\/([A-Za-z_]+)$/);
+  if (!match) return send(res, 404, { error: "not found" });
+  const table = match[1];
+  if (!db[table]) {
+    return send(res, 404, { code: "PGRST205", message: `Could not find the table 'public.${table}' in the schema cache` });
+  }
+
+  const params = [...url.searchParams.entries()];
+  const prefer = req.headers.prefer ?? "";
+  const returnRows = prefer.includes("return=representation");
+  const filtered = () => db[table].filter((row) => matches(row, params));
+
+  if (req.method === "GET" || req.method === "HEAD") {
+    let rows = applyOrder(filtered(), url.searchParams.get("order"));
+    const total = prefer.includes("count=") ? rows.length : undefined;
+    const offset = Number(url.searchParams.get("offset") ?? 0);
+    const limit = url.searchParams.has("limit") ? Number(url.searchParams.get("limit")) : rows.length;
+    rows = rows.slice(offset, offset + limit);
+    if (req.method === "HEAD") {
+      const headers = {};
+      if (total !== undefined) headers["content-range"] = `*/${total}`;
+      return send(res, 200, undefined, headers);
+    }
+    return respondRows(req, res, rows, { total });
+  }
+
+  if (req.method === "POST") {
+    const body = JSON.parse((await readBody(req)).toString() || "null");
+    const inserted = [];
+    for (const input of Array.isArray(body) ? body : [body]) {
+      const row = { id: randomUUID(), created_at: new Date().toISOString(), ...input };
+      const clash = violatesUnique(table, row);
+      if (clash && prefer.includes("resolution=ignore-duplicates")) continue;
+      if (clash) return send(res, 409, { code: "23505", message: `duplicate key value violates unique constraint (${clash})`, details: null, hint: null });
+      db[table].push(row);
+      if (table === "photos") adjustStorage(row.user_id, Number(row.file_size) || 0);
+      inserted.push(row);
+    }
+    return returnRows ? respondRows(req, res, inserted, { status: 201 }) : send(res, 201);
+  }
+
+  if (req.method === "PATCH") {
+    const changes = JSON.parse((await readBody(req)).toString() || "{}");
+    const rows = filtered();
+    for (const row of rows) {
+      const clash = violatesUnique(table, { ...row, ...changes }, row);
+      if (clash) return send(res, 409, { code: "23505", message: `duplicate key value violates unique constraint (${clash})`, details: null, hint: null });
+    }
+    rows.forEach((row) => Object.assign(row, changes));
+    return returnRows ? respondRows(req, res, rows) : send(res, 204);
+  }
+
+  if (req.method === "DELETE") {
+    const rows = filtered();
+    db[table] = db[table].filter((row) => !rows.includes(row));
+    if (table === "photos") rows.forEach((row) => adjustStorage(row.user_id, -(Number(row.file_size) || 0)));
+    return returnRows ? respondRows(req, res, rows) : send(res, 204);
+  }
+
+  return send(res, 405, { error: "method not allowed" });
+}
+
+// ---------------------------------------------------------------- R2 (S3)
+async function handleS3(req, res) {
+  const url = new URL(req.url ?? "/", `http://127.0.0.1:${s3Port}`);
+  const key = decodeURIComponent(url.pathname.slice(1)); // "bucket/photos/..."
+  const xmlError = (status, code) =>
+    send(res, status, `<?xml version="1.0" encoding="UTF-8"?><Error><Code>${code}</Code></Error>`, { "content-type": "application/xml" });
+
+  if (req.method === "PUT" && req.headers["x-amz-copy-source"]) {
+    const source = decodeURIComponent(String(req.headers["x-amz-copy-source"]).replace(/^\//, ""));
+    const original = objects.get(source);
+    if (!original) return xmlError(404, "NoSuchKey");
+    objects.set(key, { ...original });
+    return send(res, 200, `<?xml version="1.0" encoding="UTF-8"?><CopyObjectResult><ETag>"${original.body.length}"</ETag></CopyObjectResult>`, { "content-type": "application/xml" });
+  }
+  if (req.method === "PUT") {
+    const body = await readBody(req);
+    objects.set(key, { body, contentType: req.headers["content-type"] ?? "application/octet-stream" });
+    return send(res, 200, "", { etag: `"${body.length}"` });
+  }
+  const object = objects.get(key);
+  if (req.method === "HEAD") {
+    if (!object) return send(res, 404);
+    return send(res, 200, undefined, { "content-length": String(object.body.length), "content-type": object.contentType, etag: `"${object.body.length}"` });
+  }
+  if (req.method === "GET") {
+    if (!object) return xmlError(404, "NoSuchKey");
+    return send(res, 200, object.body, { "content-type": object.contentType });
+  }
+  if (req.method === "DELETE") {
+    objects.delete(key);
+    return send(res, 204);
+  }
+  return xmlError(405, "MethodNotAllowed");
+}
+
+function serve(handler) {
+  return async (req, res) => {
+    cors(req, res);
+    if (req.method === "OPTIONS") return send(res, 204);
+    try {
+      await handler(req, res);
+    } catch (err) {
+      console.error(err);
+      send(res, 500, { message: String(err) });
+    }
+  };
+}
+
+createServer(serve(handleSupabase)).listen(port, "127.0.0.1", () => console.log(`mock supabase on ${origin}`));
+createServer(serve(handleS3)).listen(s3Port, "127.0.0.1", () => console.log(`mock r2 on http://127.0.0.1:${s3Port}`));

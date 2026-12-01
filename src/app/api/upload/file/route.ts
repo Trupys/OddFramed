@@ -1,0 +1,83 @@
+import { NextRequest, NextResponse } from 'next/server';
+import { errorMessage, getRequestUser, jsonError } from '@/lib/api';
+import { allowedMimeType, deleteR2Object, newObjectKey, publicUrlFor, putObject } from '@/lib/r2';
+import { checkQuota, describeInsertError, insertPhoto } from '@/lib/photos';
+import { validatePhotoInput } from '@/lib/validations/photo';
+import { MAX_FILE_BYTES, formatBytes } from '@/lib/constants';
+
+/**
+ * Fallback upload through the server, used when the browser can't PUT
+ * directly to R2 (e.g. the bucket's CORS settings don't allow this site).
+ * Note: Vercel limits request bodies to about 4.5 MB, so large photos need the
+ * direct upload path.
+ */
+export async function POST(req: NextRequest) {
+  const { supabase, user } = await getRequestUser();
+  if (!user) return jsonError(401, 'Unauthorized');
+
+  let uploadedKey: string | null = null;
+  try {
+    const formData = await req.formData();
+    const file = formData.get('file');
+    if (!(file instanceof File)) return jsonError(400, 'No file provided');
+
+    if (file.size <= 0 || file.size > MAX_FILE_BYTES) {
+      return jsonError(400, `File is empty or too large (max ${formatBytes(MAX_FILE_BYTES)} per photo)`);
+    }
+    const mimeType = allowedMimeType(file.name, file.type);
+    if (!mimeType) return jsonError(400, 'Unsupported file type. Use JPG, PNG, WEBP, AVIF or GIF.');
+
+    const field = (name: string) => {
+      const value = formData.get(name);
+      return typeof value === 'string' && value !== '' ? value : null;
+    };
+
+    const validation = validatePhotoInput({
+      title: field('title') || file.name,
+      collectionSlug: field('collectionSlug'),
+      latitude: field('latitude'),
+      longitude: field('longitude'),
+      takenAt: field('takenAt'),
+      camera: field('camera'),
+      lens: field('lens'),
+      aperture: field('aperture'),
+      shutterSpeed: field('shutterSpeed'),
+      iso: field('iso'),
+      description: field('description'),
+    });
+    if (!validation.success || !validation.data) {
+      return jsonError(400, validation.error || 'Invalid metadata input');
+    }
+
+    const quota = await checkQuota(supabase, user.id, file.size);
+    if (!quota.ok) return jsonError(quota.status, quota.details || quota.error);
+
+    const key = newObjectKey(user.id, file.name);
+    await putObject(key, new Uint8Array(await file.arrayBuffer()), mimeType);
+    uploadedKey = key;
+
+    const { data: photo, error } = await insertPhoto(supabase, {
+      userId: user.id,
+      key,
+      publicUrl: publicUrlFor(key),
+      fileName: file.name,
+      fileSize: file.size,
+      width: Number(field('width')) || null,
+      height: Number(field('height')) || null,
+      input: validation.data,
+    });
+
+    if (error) {
+      console.error('Supabase DB Insert Error:', error);
+      await deleteR2Object(key);
+      const described = describeInsertError(error);
+      return jsonError(described.status, described.error);
+    }
+
+    return NextResponse.json({ success: true, photo });
+  } catch (err) {
+    console.error('Server-side R2 upload error:', err);
+    if (uploadedKey) await deleteR2Object(uploadedKey);
+    return jsonError(500, errorMessage(err, 'Server upload failed'));
+  }
+}

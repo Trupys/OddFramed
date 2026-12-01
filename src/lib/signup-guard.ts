@@ -1,0 +1,71 @@
+import "server-only";
+import { createHmac } from "node:crypto";
+import type { User } from "@supabase/supabase-js";
+import { createAdminClient, hasAdminClient } from "@/lib/supabase/admin";
+
+/**
+ * Limits free accounts per network.
+ *
+ * At sign-up we store HMAC(secret, ip) — never the IP itself — and count how
+ * many other accounts were created from the same network recently. Past the
+ * limit, the new account keeps working but can't upload on the free plan
+ * (checked in src/lib/photos.ts and enforced by the database).
+ *
+ * Needs SUPABASE_SERVICE_ROLE_KEY and SIGNUP_IP_SECRET; does nothing without them.
+ * Households and offices share an address, so the limit is deliberately not 1.
+ */
+export function freeAccountsPerNetwork(): number {
+  const configured = Number(process.env.FREE_ACCOUNTS_PER_NETWORK);
+  return Number.isInteger(configured) && configured > 0 ? configured : 2;
+}
+const WINDOW_DAYS = 30;
+const RETENTION_DAYS = 90;
+const NEW_ACCOUNT_MS = 10 * 60 * 1000;
+
+/**
+ * The visitor's address as reported by Vercel (or a local proxy in tests).
+ * Requires the site's DNS record to be "DNS only" in Cloudflare: behind the
+ * Cloudflare proxy every visitor would share a few Cloudflare addresses.
+ */
+export function clientIp(headers: Headers): string | null {
+  const ip = headers.get("x-real-ip") || headers.get("x-forwarded-for")?.split(",")[0];
+  return ip?.trim() || null;
+}
+
+export async function recordSignup(user: User, headers: Headers): Promise<void> {
+  const secret = process.env.SIGNUP_IP_SECRET;
+  if (!secret || !hasAdminClient()) return;
+
+  // Only brand-new accounts are counted, not every later sign-in.
+  const createdAt = Date.parse(user.created_at);
+  if (!Number.isFinite(createdAt) || Date.now() - createdAt > NEW_ACCOUNT_MS) return;
+
+  const ip = clientIp(headers);
+  if (!ip) return;
+  const ipHash = createHmac("sha256", secret).update(ip).digest("hex");
+
+  const admin = createAdminClient();
+  const since = new Date(Date.now() - WINDOW_DAYS * 86_400_000).toISOString();
+
+  const { error: insertError } = await admin
+    .from("signup_ips")
+    .upsert({ user_id: user.id, ip_hash: ipHash }, { onConflict: "user_id", ignoreDuplicates: true });
+  if (insertError) throw insertError;
+
+  const { count, error: countError } = await admin
+    .from("signup_ips")
+    .select("user_id", { count: "exact", head: true })
+    .eq("ip_hash", ipHash)
+    .gte("created_at", since)
+    .neq("user_id", user.id);
+  if (countError) throw countError;
+
+  if ((count ?? 0) >= freeAccountsPerNetwork()) {
+    const { error } = await admin.from("users").update({ free_uploads_blocked: true }).eq("id", user.id);
+    if (error) throw error;
+  }
+
+  // Keep the hashes only as long as they are useful.
+  const cutoff = new Date(Date.now() - RETENTION_DAYS * 86_400_000).toISOString();
+  await admin.from("signup_ips").delete().lt("created_at", cutoff);
+}

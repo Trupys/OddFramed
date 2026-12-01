@@ -3,15 +3,21 @@
 import { useEffect, useState } from "react";
 import { ImageCard } from "./ImageCard";
 import { ViewerModal } from "../viewer/ViewerModal";
-import { ImageData } from "@/types";
+import { CollectionOption, ImageData } from "@/types";
 
-export function Gallery({ images, startAtTop }: { images: ImageData[], startAtTop?: boolean }) {
+export function Gallery({ images, collections }: { images: ImageData[]; collections: CollectionOption[] }) {
   const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
 
+  // Arriving from a map pin (/collections/<slug>#<photo id>): scroll to that photo.
   useEffect(() => {
     const hash = window.location.hash;
     if (hash) {
-      const id = hash.substring(1);
+      let id = hash.substring(1);
+      try {
+        id = decodeURIComponent(id);
+      } catch {
+        // keep the raw hash
+      }
       const element = document.getElementById(id);
       if (element) {
         setTimeout(() => {
@@ -21,17 +27,21 @@ export function Gallery({ images, startAtTop }: { images: ImageData[], startAtTo
     }
   }, []);
 
+  // A photo can disappear after an edit (moved to another collection) or a
+  // delete; never point the viewer past the end of the list.
+  const current = selectedIndex !== null && selectedIndex < images.length ? images[selectedIndex] : null;
+
   const openModal = (index: number) => setSelectedIndex(index);
   const closeModal = () => setSelectedIndex(null);
 
   const nextImage = () => {
-    if (selectedIndex !== null) {
+    if (selectedIndex !== null && images.length > 0) {
       setSelectedIndex((selectedIndex + 1) % images.length);
     }
   };
 
   const prevImage = () => {
-    if (selectedIndex !== null) {
+    if (selectedIndex !== null && images.length > 0) {
       setSelectedIndex((selectedIndex - 1 + images.length) % images.length);
     }
   };
@@ -46,6 +56,8 @@ export function Gallery({ images, startAtTop }: { images: ImageData[], startAtTo
               id={image.id}
               src={image.src}
               alt={image.title}
+              width={image.width}
+              height={image.height}
               onClick={() => openModal(index)}
             />
           </div>
@@ -53,8 +65,9 @@ export function Gallery({ images, startAtTop }: { images: ImageData[], startAtTo
       </div>
 
       <ViewerModal
-        image={selectedIndex !== null ? images[selectedIndex] : null}
-        isOpen={selectedIndex !== null}
+        image={current}
+        isOpen={current !== null}
+        collections={collections}
         onClose={closeModal}
         onNext={nextImage}
         onPrev={prevImage}
@@ -62,4 +75,3 @@ export function Gallery({ images, startAtTop }: { images: ImageData[], startAtTo
     </div>
   );
 }
-

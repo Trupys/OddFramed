@@ -1,22 +1,23 @@
+import { redirect } from "next/navigation";
 import { getGalleryData } from "@/lib/gallery-provider";
-import { CollectionCard } from "@/components/collections/CollectionCard";
+import { getSessionUser } from "@/lib/supabase/server";
+import { CollectionsClient } from "@/components/collections/CollectionsClient";
 
 export const metadata = {
   title: "Collections | OddFramed",
-  description: "Curated photography collections exploring brutalism, nature, and urban life.",
+  description: "Your photo collections on OddFramed.",
 };
 
 export default async function CollectionsPage() {
-  const { collections } = await getGalleryData();
+  const user = await getSessionUser();
+  if (!user) redirect("/");
+
+  const { collections } = await getGalleryData(user.id);
 
   return (
-    <div className="pt-24 pb-24">
+    <div className="pt-12 pb-20">
       <div className="container mx-auto px-12 sm:px-6 lg:px-8">
-        <div className="group/list grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-x-32 gap-y-48">
-          {collections.map((collection) => (
-            <CollectionCard key={collection.id} collection={collection} />
-          ))}
-        </div>
+        <CollectionsClient initialCollections={collections} />
       </div>
     </div>
   );

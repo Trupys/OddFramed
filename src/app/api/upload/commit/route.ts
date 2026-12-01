@@ -1,0 +1,111 @@
+import { NextRequest, NextResponse } from 'next/server';
+import { errorMessage, getRequestUser, jsonError, readJson } from '@/lib/api';
+import {
+  allowedMimeType,
+  copyObject,
+  deleteR2Object,
+  finalKeyFor,
+  headObject,
+  isOwnPendingKey,
+  publicUrlFor,
+} from '@/lib/r2';
+import { checkQuota, describeInsertError, insertPhoto } from '@/lib/photos';
+import { validatePhotoInput } from '@/lib/validations/photo';
+import { MAX_FILE_BYTES } from '@/lib/constants';
+
+/**
+ * Step 2 of a direct upload: records the photo after the browser has PUT the
+ * file into the user's pending folder (uploads/<user>/). Nothing about the
+ * file is taken on trust: the key must be the user's own pending key, and the
+ * size and type are read back from R2. Only then is the file moved into
+ * photos/<user>/ and saved. Rejected files stay in uploads/, which an R2
+ * lifecycle rule empties, and are deleted right away where possible.
+ */
+export async function POST(req: NextRequest) {
+  const { supabase, user } = await getRequestUser();
+  if (!user) return jsonError(401, 'Unauthorized');
+
+  const body = await readJson(req);
+  const pendingKey = body?.r2Key;
+
+  // Never touch (or delete) a key outside this user's own pending folder.
+  if (!isOwnPendingKey(pendingKey, user.id)) {
+    return jsonError(400, 'Invalid upload key');
+  }
+  const finalKey = finalKeyFor(pendingKey, user.id);
+
+  try {
+    // Repeated commit (double click, network retry): the photo is already
+    // saved, so return it and never delete its file.
+    const { data: existing } = await supabase
+      .from('photos')
+      .select('*')
+      .eq('user_id', user.id)
+      .eq('r2_key', finalKey)
+      .maybeSingle();
+    if (existing) return NextResponse.json({ success: true, photo: existing });
+
+    const stored = await headObject(pendingKey);
+    if (!stored) return jsonError(400, 'Uploaded file not found. Please try again.');
+
+    const fileName = typeof body?.fileName === 'string' && body.fileName ? body.fileName : pendingKey.split('/').pop()!;
+    const reject = async (status: number, error: string, extra?: Record<string, unknown>) => {
+      await deleteR2Object(pendingKey);
+      return jsonError(status, error, extra);
+    };
+
+    if (stored.size <= 0 || stored.size > MAX_FILE_BYTES) return reject(400, 'File is empty or too large');
+    if (!allowedMimeType(pendingKey, stored.contentType)) return reject(400, 'Unsupported file type. Use JPG, PNG, WEBP, AVIF or GIF.');
+
+    const validation = validatePhotoInput({
+      title: body?.title || fileName,
+      collectionSlug: body?.collectionSlug,
+      latitude: body?.latitude ?? null,
+      longitude: body?.longitude ?? null,
+      takenAt: body?.takenAt ?? null,
+      camera: body?.camera ?? null,
+      lens: body?.lens ?? null,
+      aperture: body?.aperture ?? null,
+      shutterSpeed: body?.shutterSpeed ?? null,
+      iso: body?.iso ?? null,
+      description: body?.description ?? null,
+    });
+    if (!validation.success || !validation.data) return reject(400, validation.error || 'Invalid metadata input');
+
+    // Re-check limits with the real file size (the presign step only saw the
+    // size the browser claimed).
+    const quota = await checkQuota(supabase, user.id, stored.size);
+    if (!quota.ok) return reject(quota.status, quota.error, quota.details ? { details: quota.details } : undefined);
+
+    // Move the checked file to its permanent place.
+    await copyObject(pendingKey, finalKey);
+    await deleteR2Object(pendingKey);
+
+    const { data: photo, error } = await insertPhoto(supabase, {
+      userId: user.id,
+      key: finalKey,
+      publicUrl: publicUrlFor(finalKey),
+      fileName,
+      fileSize: stored.size,
+      width: Number(body?.width) || null,
+      height: Number(body?.height) || null,
+      input: validation.data,
+    });
+
+    if (error) {
+      console.error('Supabase photo insert error:', error);
+      const described = describeInsertError(error);
+      // 23505: a concurrent request saved this same file first; keep it.
+      if (error.code !== '23505') await deleteR2Object(finalKey);
+      return jsonError(described.status, described.error);
+    }
+
+    return NextResponse.json({ success: true, photo });
+  } catch (err) {
+    // Unexpected failure (e.g. R2 unreachable). The pending file is left for
+    // the lifecycle rule rather than risk deleting a file another request
+    // has already saved.
+    console.error('Upload commit route error:', err);
+    return jsonError(500, errorMessage(err, 'An error occurred while saving photo metadata'));
+  }
+}

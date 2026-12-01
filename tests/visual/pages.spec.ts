@@ -1,0 +1,122 @@
+import { test, expect, type Page } from "@playwright/test";
+import { loginAs, resetMock, settle } from "../helpers";
+
+// Screenshot tests: they guard the design. Pages are rendered from the fixture
+// data in tests/fixtures (served by tests/mock-supabase.mjs) and compared with
+// the approved screenshots in tests/visual/__screenshots__.
+//
+// The map canvas (Mapbox tiles) changes whenever Mapbox updates its data, so it
+// is masked by default. Set VISUAL_UNMASK_MAP=1 to compare it too.
+const maskMap = !process.env.VISUAL_UNMASK_MAP;
+const mapMask = (page: Page) => (maskMap ? [page.locator(".mapboxgl-canvas")] : []);
+
+test.beforeEach(async ({ page }) => {
+  await resetMock();
+  await page.route(/picsum\.photos/, (route) => route.abort());
+});
+
+async function waitForMap(page: Page) {
+  await page.locator(".mapboxgl-canvas").first().waitFor();
+  await settle(page);
+  await page.waitForTimeout(2500); // tiles, globe projection, marker placement
+}
+
+test("logged out: home shows the sign-in card over the map", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.getByRole("button", { name: /Continue with Google/ })).toBeVisible();
+  await settle(page);
+  await page.waitForTimeout(2500);
+  await expect(page).toHaveScreenshot("home-logged-out.png", { mask: mapMask(page) });
+});
+
+test.describe("logged in", () => {
+  test.beforeEach(async ({ context, baseURL }) => {
+    await loginAs(context, baseURL!);
+  });
+
+  test("home: map with photo pins", async ({ page }) => {
+    await page.goto("/");
+    await expect(page.locator(".mapboxgl-marker").first()).toBeVisible();
+    await waitForMap(page);
+    await expect(page).toHaveScreenshot("home.png", { mask: mapMask(page) });
+  });
+
+  test("profile menu: plan, storage and photo limits", async ({ page }) => {
+    await page.goto("/collections/lisbon");
+    await settle(page);
+    await page.getByRole("button", { name: /Test User/ }).click();
+    await expect(page.getByText("11 / 20 photos")).toBeVisible();
+    await page.waitForTimeout(400);
+    await expect(page).toHaveScreenshot("profile-menu.png");
+  });
+
+  test("upload modal", async ({ page }) => {
+    await page.goto("/collections/lisbon");
+    await settle(page);
+    await page.getByRole("button", { name: /Test User/ }).click();
+    await page.getByRole("menuitem", { name: "Upload" }).click();
+    await expect(page.getByText("Click or drag photos here")).toBeVisible();
+    await page.waitForTimeout(400);
+    await expect(page).toHaveScreenshot("upload-modal.png");
+  });
+
+  test("pricing modal", async ({ page }) => {
+    await page.goto("/collections/lisbon");
+    await settle(page);
+    await page.getByRole("button", { name: /Test User/ }).click();
+    await page.getByRole("menuitem", { name: "Upgrade" }).click();
+    await expect(page.getByText("Upgrade Storage & Limits")).toBeVisible();
+    await page.waitForTimeout(400);
+    await expect(page).toHaveScreenshot("pricing-modal.png");
+  });
+
+  test("collections index", async ({ page }) => {
+    await page.goto("/collections");
+    await settle(page);
+    for (const slug of ["lisbon", "iceland", "tokyo", "travels"]) {
+      const card = page.locator(`a[href="/collections/${slug}"]`).first().locator("..");
+      await expect(card).toHaveScreenshot(`collection-card-${slug}.png`);
+    }
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await page.mouse.move(0, 0);
+    await expect(page).toHaveScreenshot("collections.png", { fullPage: true });
+  });
+
+  test("collection card: rename form", async ({ page }) => {
+    await page.goto("/collections");
+    await settle(page);
+    const card = page.locator('a[href="/collections/lisbon"]').first().locator("..");
+    await card.hover();
+    await card.getByTitle("Edit collection name").click();
+    await expect(card.locator('input[type="text"]')).toHaveValue("Lisbon");
+    await expect(card).toHaveScreenshot("collection-card-rename.png");
+  });
+
+  for (const [slug, title] of [
+    ["lisbon", "Lisbon"],
+    ["iceland", "Iceland"],
+    ["travels", "Travels"],
+  ] as const) {
+    test(`gallery: ${slug}`, async ({ page }) => {
+      await page.goto(`/collections/${slug}`);
+      await expect(page.locator("header")).toContainText(title);
+      await settle(page);
+      await expect(page).toHaveScreenshot(`gallery-${slug}.png`, { fullPage: true });
+    });
+  }
+
+  test("viewer: view and edit mode", async ({ page }) => {
+    await page.goto("/collections/lisbon");
+    await settle(page);
+    await page.locator('[id="p01"]').click();
+    await expect(page.getByRole("heading", { name: "Alfama Rooftops" })).toBeVisible();
+    await page.waitForTimeout(1000);
+    await expect(page).toHaveScreenshot("viewer-alfama.png");
+
+    await page.getByRole("button", { name: /Edit Parameters/ }).click();
+    await expect(page.getByText("Edit Photo Parameters")).toBeVisible();
+    await page.waitForTimeout(400);
+    // The pre-fix code filled "Date Taken" with today's date; mask it.
+    await expect(page).toHaveScreenshot("viewer-edit.png", { mask: [page.locator('input[type="date"]')] });
+  });
+});

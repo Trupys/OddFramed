@@ -1,0 +1,548 @@
+import path from "node:path";
+import { readFileSync } from "node:fs";
+import { test, expect, type APIRequestContext, type Page } from "@playwright/test";
+import Stripe from "stripe";
+import {
+  OTHER_USER,
+  OWNER,
+  loginAs,
+  mockState,
+  putR2Object,
+  r2ObjectExists,
+  resetMock,
+  seedRows,
+  settle,
+} from "../helpers";
+
+// Functional tests of the signed-in product: upload, limits, collections,
+// sorting, editing, deleting, privacy between users, and API safety checks.
+// They run against the mock Supabase/R2 (tests/mock-supabase.mjs).
+
+const IMAGES = path.join(__dirname, "..", "fixtures", "images");
+
+test.beforeEach(async () => {
+  await resetMock();
+});
+
+async function openProfileMenu(page: Page, name = OWNER.full_name) {
+  await page.getByRole("button", { name: new RegExp(name) }).click();
+}
+
+const ownerPhotos = async () => (await mockState()).photos.filter((p) => p.user_id === OWNER.id);
+const ownerRow = async () => (await mockState()).users.find((u) => u.id === OWNER.id)!;
+
+test.describe("signed out", () => {
+  test("photo pages send visitors to the sign-in card", async ({ page }) => {
+    for (const url of ["/collections", "/collections/lisbon"]) {
+      await page.goto(url);
+      await expect(page).toHaveURL(/\/$/);
+      await expect(page.getByRole("button", { name: /Continue with Google/ })).toBeVisible();
+    }
+  });
+
+  test("APIs refuse anonymous requests", async ({ request }) => {
+    expect((await request.post("/api/upload/presign", { data: { fileName: "a.jpg", fileSize: 10 } })).status()).toBe(401);
+    expect((await request.post("/api/collections", { data: { title: "Hack" } })).status()).toBe(401);
+    expect((await request.delete("/api/photos/p01")).status()).toBe(401);
+  });
+
+  test("failed sign-in returns to this site only", async ({ request }) => {
+    const res = await request.get("/auth/callback?code=bad&next=//evil.example", { maxRedirects: 0 });
+    expect(res.status()).toBe(307);
+    const location = new URL(res.headers()["location"]);
+    expect(location.hostname).not.toBe("evil.example");
+    expect(location.pathname + location.search).toBe("/?auth_error=true");
+  });
+});
+
+test.describe("signed in", () => {
+  test.beforeEach(async ({ context, baseURL }) => {
+    await loginAs(context, baseURL!);
+  });
+
+  test("profile menu shows plan, storage and photo count", async ({ page }) => {
+    await page.goto("/collections");
+    await openProfileMenu(page);
+    await expect(page.getByText("free", { exact: true })).toBeVisible();
+    await expect(page.getByText("11 / 20 photos")).toBeVisible();
+    await expect(page.getByText("647.46 KB / 200 MB")).toBeVisible();
+  });
+
+  test("upload reads GPS and camera data from the photo and saves it", async ({ page }) => {
+    await page.goto("/collections");
+    await openProfileMenu(page);
+    await page.getByRole("menuitem", { name: "Upload" }).click();
+    await page.locator('input[type="file"]').setInputFiles(path.join(IMAGES, "exif-paris.jpg"));
+
+    await page.locator('img[alt="exif-paris"]').locator("..").click(); // the tile (its hover overlay takes the click)
+    await expect(page.getByPlaceholder("e.g. 35.6895, 139.6917")).toHaveValue("48.8584, 2.2945");
+    await page.getByPlaceholder("Name this photo").fill("Eiffel at dusk");
+    await page.getByPlaceholder("New collection (default)").fill("Kelionė į Paryžių");
+    await page.getByRole("button", { name: "Done" }).click();
+    await page.getByRole("button", { name: /Upload All/ }).click();
+
+    await expect(page.getByRole("heading", { name: "Upload Photos" })).toBeHidden({ timeout: 15_000 });
+
+    const saved = (await ownerPhotos()).find((p) => p.title === "Eiffel at dusk")!;
+    expect(saved).toBeTruthy();
+    expect(saved).toMatchObject({
+      collection_slug: "kelione-i-paryziu",
+      camera: "Canon EOS R50",
+      lens: "RF 50mm F1.8 STM",
+      aperture: "2.8",
+      shutter_speed: "1/250",
+      iso: "400",
+      latitude: 48.8584,
+      width: 600,
+      height: 400,
+    });
+    expect(Math.abs(Number(saved.longitude) - 2.2945)).toBeLessThan(1e-6);
+    expect(String(saved.taken_at)).toMatch(/^2025-07-14T/);
+    expect(String(saved.r2_key)).toMatch(new RegExp(`^photos/${OWNER.id}/`));
+    expect(saved.file_size).toBe(42943); // real size read back from storage
+    expect(await r2ObjectExists(String(saved.r2_key))).toBe(true);
+
+    const collection = (await mockState()).collections.find((c) => c.slug === "kelione-i-paryziu");
+    expect(collection).toMatchObject({ title: "Kelionė į Paryžių", user_id: OWNER.id });
+
+    // The page refreshed: new collection and updated counts are visible.
+    await expect(page.getByRole("heading", { name: "Kelionė į Paryžių" })).toBeVisible();
+    await openProfileMenu(page);
+    await expect(page.getByText("12 / 20 photos")).toBeVisible();
+  });
+
+  test("a photo without GPS keeps an empty location (no invented 20, 0)", async ({ page }) => {
+    await page.goto("/collections");
+    await openProfileMenu(page);
+    await page.getByRole("menuitem", { name: "Upload" }).click();
+    await page.locator('input[type="file"]').setInputFiles(path.join(IMAGES, "arch-landscape.jpg"));
+    await page.locator('img[alt="arch-landscape"]').locator("..").click(); // the tile (its hover overlay takes the click)
+    await page.waitForTimeout(3000); // let the mini map load and settle
+    await expect(page.getByPlaceholder("e.g. 35.6895, 139.6917")).toHaveValue("");
+    await page.getByRole("button", { name: "Done" }).click();
+
+    await page.getByRole("button", { name: /Upload All/ }).click();
+    await expect(page.getByText("Missing Locations")).toBeVisible();
+    await page.getByRole("button", { name: "Proceed Anyway" }).click();
+    await expect(page.getByRole("heading", { name: "Upload Photos" })).toBeHidden({ timeout: 15_000 });
+
+    const saved = (await ownerPhotos()).find((p) => p.title === "arch-landscape")!;
+    expect(saved.latitude).toBeNull();
+    expect(saved.longitude).toBeNull();
+  });
+
+  test("the free plan's photo limit blocks uploads and offers an upgrade", async ({ page }) => {
+    await seedRows(
+      "photos",
+      Array.from({ length: 9 }, (_, i) => ({
+        id: `fill-${i}`,
+        user_id: OWNER.id,
+        title: `Filler ${i}`,
+        file_name: "f.jpg",
+        file_size: 1000,
+        r2_key: `photos/${OWNER.id}/fill-${i}.jpg`,
+        public_url: "http://127.0.0.1:54329/images/arch-landscape.jpg",
+        collection_slug: "lisbon",
+        created_at: "2026-01-01T00:00:00Z",
+      })),
+    );
+    await page.goto("/collections");
+    await openProfileMenu(page);
+    await expect(page.getByText("20 / 20 photos")).toBeVisible();
+    await page.getByRole("menuitem", { name: "Upload" }).click();
+    await page.locator('input[type="file"]').setInputFiles(path.join(IMAGES, "exif-paris.jpg"));
+    await page.getByRole("button", { name: /Upload All/ }).click();
+
+    await expect(page.getByText(/limit is 20 photos/)).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByRole("button", { name: "Upgrade" }).last()).toBeVisible();
+    expect(await ownerPhotos()).toHaveLength(20);
+    expect((await mockState()).objects).toHaveLength(0); // nothing was stored
+  });
+
+  test("upgrade explains that payments aren't set up yet", async ({ page }) => {
+    await page.goto("/collections");
+    await openProfileMenu(page);
+    await page.getByRole("menuitem", { name: "Upgrade" }).click();
+    await page.getByRole("button", { name: "Upgrade to Pro" }).click();
+    await expect(page.getByText(/Payments are still being set up/)).toBeVisible();
+  });
+
+  test("rename a collection keeps its photos together", async ({ page }) => {
+    await page.goto("/collections");
+    await settle(page);
+    const card = page.locator('a[href="/collections/lisbon"]').first().locator("..");
+    await card.hover();
+    await card.getByTitle("Edit collection name").click();
+    await card.locator('input[type="text"]').fill("Lisboa 2026");
+    await card.locator('input[type="text"]').press("Enter");
+
+    await expect(page.getByRole("heading", { name: "Lisboa 2026" })).toBeVisible();
+    const state = await mockState();
+    expect(state.collections.filter((c) => c.slug === "lisbon")).toHaveLength(0);
+    expect(state.collections.find((c) => c.slug === "lisboa-2026")).toMatchObject({ title: "Lisboa 2026" });
+    expect(state.photos.filter((p) => p.collection_slug === "lisboa-2026")).toHaveLength(3);
+  });
+
+  test("rename a photo-only collection creates its row", async ({ page }) => {
+    await page.goto("/collections");
+    await settle(page);
+    const card = page.locator('a[href="/collections/travels"]').first().locator("..");
+    await card.hover();
+    await card.getByTitle("Edit collection name").click();
+    await card.locator('input[type="text"]').fill("Road Trips");
+    await card.locator('input[type="text"]').press("Enter");
+    await expect(page.getByRole("heading", { name: "Road Trips" })).toBeVisible();
+    const state = await mockState();
+    expect(state.collections.find((c) => c.slug === "road-trips")).toMatchObject({ title: "Road Trips", user_id: OWNER.id });
+    expect(state.photos.filter((p) => p.collection_slug === "road-trips")).toHaveLength(2);
+  });
+
+  test("renaming onto an existing name is refused", async ({ page }) => {
+    await page.goto("/collections");
+    await settle(page);
+    const card = page.locator('a[href="/collections/lisbon"]').first().locator("..");
+    await card.hover();
+    await card.getByTitle("Edit collection name").click();
+    await card.locator('input[type="text"]').fill("Tokyo");
+    await card.locator('input[type="text"]').press("Enter");
+    await expect(card.getByText("A collection with this name already exists")).toBeVisible();
+  });
+
+  test("create a collection, including non-English names", async ({ page }) => {
+    await page.goto("/collections");
+    await page.getByRole("button", { name: /New Collection/ }).click();
+    await page.getByPlaceholder("e.g. Architecture 2026").fill("Vilnius Senamiestis");
+    await page.getByRole("button", { name: "Save" }).click();
+    await expect(page.getByRole("heading", { name: "Vilnius Senamiestis" })).toBeVisible();
+    expect((await mockState()).collections.find((c) => c.slug === "vilnius-senamiestis")).toBeTruthy();
+
+    await page.getByRole("button", { name: /New Collection/ }).click();
+    await page.getByPlaceholder("e.g. Architecture 2026").fill("Lisbon");
+    await page.getByRole("button", { name: "Save" }).click();
+    await expect(page.getByText("A collection with this name already exists")).toBeVisible();
+  });
+
+  test("sort collections", async ({ page }) => {
+    await page.goto("/collections");
+    const titles = () => page.locator("h3").allInnerTexts();
+    await page.locator("select").first().selectOption("title");
+    expect(await titles()).toEqual(["Empty", "Iceland", "Lisbon", "Tokyo", "Travels"]);
+    await page.locator("select").first().selectOption("photoCount");
+    expect((await titles()).slice(-1)).toEqual(["Empty"]);
+    await page.locator("select").first().selectOption("recency");
+    expect(await titles()).toEqual(["Travels", "Tokyo", "Iceland", "Lisbon", "Empty"]);
+  });
+
+  test("sort photos inside a collection", async ({ page }) => {
+    await page.goto("/collections/iceland");
+    const ids = () => page.locator("[data-image-card]").evaluateAll((els) => els.map((e) => e.id));
+    expect(await ids()).toEqual(["p06", "p05", "p04"]); // newest first
+
+    await page.locator("select").selectOption("oldest");
+    await expect(page).toHaveURL(/sort=oldest/);
+    await expect.poll(ids).toEqual(["p04", "p05", "p06"]);
+
+    await page.locator("select").selectOption("title");
+    await expect(page).toHaveURL(/sort=title/);
+    await expect.poll(ids).toEqual(["p06", "p04", "p05"]); // Akureyri, Harpa, Reynisfjara
+
+    await page.goto("/collections/lisbon?sort=camera");
+    expect((await ids()).at(-1)).toBe("p03"); // no camera -> last
+  });
+
+  test("editing a photo keeps its original date taken", async ({ page }) => {
+    await page.goto("/collections/iceland");
+    await page.locator('[id="p04"]').click();
+    await page.getByRole("button", { name: /Edit Parameters/ }).click();
+    await expect(page.locator('input[type="date"]')).toHaveValue("2026-03-01");
+    await page.locator("input[type=text]").first().fill("Harpa Concert Hall");
+    await page.getByRole("button", { name: /Save Parameters/ }).click();
+    await expect(page.getByText("Edit Photo Parameters")).toBeHidden();
+
+    const p04 = (await mockState()).photos.find((p) => p.id === "p04")!;
+    expect(p04.title).toBe("Harpa Concert Hall");
+    expect(Date.parse(String(p04.taken_at))).toBe(Date.parse("2026-03-01T12:00:00Z"));
+    expect(p04.camera).toBe("Canon EOS R50");
+    expect(p04.lens).toBe("RF-S 18-45mm");
+  });
+
+  test("viewer shows Unknown for missing camera data, never made-up values", async ({ page }) => {
+    await page.goto("/collections/iceland");
+    await page.locator('[id="p05"]').click();
+    await expect(page.getByRole("heading", { name: "Reynisfjara" })).toBeVisible();
+    await expect(page.getByText("ƒ/1.8")).toHaveCount(0);
+    await expect(page.getByText("1/1000s")).toHaveCount(0);
+    await expect(page.getByText("Unknown")).toHaveCount(5);
+  });
+
+  test("deleting a photo removes it and frees its storage", async ({ page }) => {
+    const before = Number((await ownerRow()).storage_used);
+    await page.goto("/collections/iceland");
+    await page.locator('[id="p05"]').click();
+    page.once("dialog", (dialog) => dialog.accept());
+    await page.getByRole("button", { name: /Delete/ }).click();
+    await expect(page.locator('[id="p05"]')).toHaveCount(0);
+    expect((await mockState()).photos.find((p) => p.id === "p05")).toBeUndefined();
+    expect(Number((await ownerRow()).storage_used)).toBe(before - 42000);
+  });
+
+  test("a profile picture from an unexpected host falls back to the initial", async ({ page, context, baseURL }) => {
+    await loginAs(context, baseURL!, { ...OWNER, avatar_url: "https://images.example.com/me.png" });
+    await page.goto("/collections");
+    const button = page.getByRole("button", { name: `Account menu for ${OWNER.full_name}` });
+    await expect(button).toBeVisible();
+    await expect(button.locator("img")).toHaveCount(0);
+    await expect(button).toContainText(OWNER.full_name[0]);
+  });
+
+  test("sign out returns to the sign-in card", async ({ page }) => {
+    await page.goto("/collections");
+    await openProfileMenu(page);
+    await page.getByRole("menuitem", { name: /Sign out/ }).click();
+    await expect(page).toHaveURL(/\/$/);
+    await expect(page.getByRole("button", { name: /Continue with Google/ })).toBeVisible();
+    await expect(page.getByRole("button", { name: /Test User/ })).toHaveCount(0);
+  });
+
+  test("cancelled edits are forgotten when the photo is reopened", async ({ page }) => {
+    await page.goto("/collections/iceland");
+    await page.locator('[id="p04"]').click();
+    await page.getByRole("button", { name: /Edit Parameters/ }).click();
+    await page.locator("input[type=text]").first().fill("Unsaved change");
+    await page.getByRole("button", { name: "Cancel", exact: true }).click();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("heading", { name: "Harpa" })).toBeHidden();
+    await page.locator('[id="p04"]').click();
+    await page.getByRole("button", { name: /Edit Parameters/ }).click();
+    await expect(page.locator("input[type=text]").first()).toHaveValue("Harpa");
+  });
+
+  test("unsupported files are skipped with an explanation", async ({ page }) => {
+    await page.goto("/collections");
+    await openProfileMenu(page);
+    await page.getByRole("menuitem", { name: "Upload" }).click();
+    let alertText = "";
+    page.once("dialog", async (dialog) => {
+      alertText = dialog.message();
+      await dialog.accept();
+    });
+    await page.locator('input[type="file"]').setInputFiles([
+      { name: "phone.heic", mimeType: "image/heic", buffer: Buffer.from("not really heic") },
+      { name: "arch-landscape.jpg", mimeType: "image/jpeg", buffer: readFileSync(path.join(IMAGES, "arch-landscape.jpg")) },
+    ]);
+    await expect.poll(() => alertText).toContain("phone.heic");
+    await expect(page.locator('img[alt="arch-landscape"]')).toBeVisible();
+    await expect(page.locator('img[alt="phone"]')).toHaveCount(0);
+  });
+
+  test("map pin opens its collection at that photo", async ({ page }) => {
+    await page.goto("/");
+    const pin = page.locator(".mapboxgl-marker img").first();
+    await expect(pin).toBeVisible();
+    await page.waitForTimeout(1500);
+    await pin.click();
+    await expect(page).toHaveURL(/\/collections\/[a-z-]+#.+/);
+  });
+});
+
+test.describe("privacy between users", () => {
+  test.beforeEach(async ({ context, baseURL }) => {
+    await loginAs(context, baseURL!, OTHER_USER);
+  });
+
+  test("another user sees none of the owner's photos or collections", async ({ page }) => {
+    await page.goto("/collections");
+    await expect(page.getByRole("button", { name: /New Collection/ })).toBeVisible();
+    await expect(page.locator("h3")).toHaveCount(0);
+    await openProfileMenu(page, OTHER_USER.full_name);
+    await expect(page.getByText("0 / 20 photos")).toBeVisible();
+
+    await page.goto("/collections/lisbon");
+    await expect(page.getByRole("heading", { name: "Not found" })).toBeVisible();
+
+    await page.goto("/");
+    await page.locator(".mapboxgl-canvas").waitFor();
+    await page.waitForTimeout(1500);
+    await expect(page.locator(".mapboxgl-marker")).toHaveCount(0);
+  });
+
+  test("another user cannot edit, delete or rename the owner's things", async ({ page }) => {
+    expect((await page.request.patch("/api/photos/p01", { data: { title: "hacked" } })).status()).toBe(404);
+    expect((await page.request.delete("/api/photos/p01")).status()).toBe(404);
+    expect((await page.request.patch("/api/collections/lisbon", { data: { newTitle: "Hacked" } })).status()).toBe(404);
+    const state = await mockState();
+    expect(state.photos.find((p) => p.id === "p01")).toMatchObject({ title: "Alfama Rooftops" });
+    expect(state.collections.find((c) => c.slug === "lisbon")).toMatchObject({ title: "Lisbon" });
+  });
+});
+
+test.describe("upload API safety", () => {
+  test.beforeEach(async ({ context, baseURL }) => {
+    await loginAs(context, baseURL!);
+  });
+
+  test("cannot commit, and so cannot delete, another user's file", async ({ page }) => {
+    const victimKeys = [`photos/${OTHER_USER.id}/victim.jpg`, `uploads/${OTHER_USER.id}/victim.jpg`];
+    for (const key of victimKeys) await putR2Object(key, "victim-bytes");
+    for (const r2Key of [
+      ...victimKeys,
+      `uploads/${OWNER.id}/../${OTHER_USER.id}/victim.jpg`,
+      `photos/${OWNER.id}/already-saved.jpg`, // saved photos can't be re-committed either
+    ]) {
+      const res = await page.request.post("/api/upload/commit", { data: { r2Key, title: "" } });
+      expect(res.status()).toBe(400);
+    }
+    for (const key of victimKeys) expect(await r2ObjectExists(key)).toBe(true);
+  });
+
+  test("commit moves the file out of uploads/, uses its real size and is safe to repeat", async ({ page }) => {
+    const pending = `uploads/${OWNER.id}/manual.jpg`;
+    const saved = `photos/${OWNER.id}/manual.jpg`;
+    await putR2Object(pending, "1234567");
+    const body = { r2Key: pending, fileName: "manual.jpg", title: "Manual", fileSize: 1, publicUrl: "https://evil.example/x.jpg" };
+
+    const first = await page.request.post("/api/upload/commit", { data: body });
+    expect(first.status()).toBe(200);
+    const photo = (await first.json()).photo;
+    expect(photo.file_size).toBe(7);
+    expect(photo.r2_key).toBe(saved);
+    expect(photo.public_url).toBe(`http://127.0.0.1:54331/photo-storage/${saved}`);
+    expect(await r2ObjectExists(saved)).toBe(true);
+    expect(await r2ObjectExists(pending)).toBe(false);
+
+    const again = await page.request.post("/api/upload/commit", { data: body });
+    expect(again.status()).toBe(200);
+    expect((await again.json()).photo.id).toBe(photo.id);
+    expect(await r2ObjectExists(saved)).toBe(true);
+    expect((await ownerPhotos()).filter((p) => p.r2_key === saved)).toHaveLength(1);
+  });
+
+  test("a rejected upload is removed from uploads/", async ({ page }) => {
+    const pending = `uploads/${OWNER.id}/bad.jpg`;
+    await putR2Object(pending, "1234567", "image/svg+xml");
+    const res = await page.request.post("/api/upload/commit", { data: { r2Key: pending, title: "Bad" } });
+    expect(res.status()).toBe(400);
+    expect(await r2ObjectExists(pending)).toBe(false);
+  });
+
+  test("commit without an uploaded file is refused", async ({ page }) => {
+    const res = await page.request.post("/api/upload/commit", { data: { r2Key: `uploads/${OWNER.id}/missing.jpg` } });
+    expect(res.status()).toBe(400);
+  });
+
+  test("presign rejects unsafe or oversized files", async ({ page }) => {
+    const presign = (data: object) => page.request.post("/api/upload/presign", { data });
+    expect((await presign({ fileName: "x.svg", fileSize: 100, contentType: "image/svg+xml" })).status()).toBe(400);
+    expect((await presign({ fileName: "x.heic", fileSize: 100, contentType: "image/heic" })).status()).toBe(400);
+    expect((await presign({ fileName: "x.jpg", fileSize: 0 })).status()).toBe(400);
+    expect((await presign({ fileName: "x.jpg", fileSize: 60 * 1024 * 1024 })).status()).toBe(400);
+    const ok = await presign({ fileName: "x.jpg", fileSize: 100, contentType: "image/jpeg" });
+    expect(ok.status()).toBe(200);
+    expect((await ok.json()).r2Key).toMatch(new RegExp(`^uploads/${OWNER.id}/`));
+  });
+
+  test("checkout explains payments aren't set up without a Stripe key", async ({ page }) => {
+    expect((await page.request.post("/api/stripe/checkout", { data: { planTarget: "pro" } })).status()).toBe(503);
+    expect((await ownerRow()).plan).toBe("free");
+  });
+});
+
+test.describe("Stripe webhook", () => {
+  const SECRET = "whsec_test_oddframed"; // matches TEST_SERVER_ENV
+  const stripe = new Stripe("sk_test_unused");
+  const send = (request: APIRequestContext, event: object, secret = SECRET) => {
+    const payload = JSON.stringify(event);
+    const signature = stripe.webhooks.generateTestHeaderString({ payload, secret });
+    return request.post("/api/stripe/webhook", {
+      data: payload,
+      headers: { "content-type": "application/json", "stripe-signature": signature },
+    });
+  };
+  const checkoutCompleted = (plan: string) => ({
+    id: "evt_1",
+    type: "checkout.session.completed",
+    data: {
+      object: {
+        object: "checkout.session",
+        mode: "subscription",
+        payment_status: "paid",
+        customer: "cus_owner",
+        subscription: "sub_new",
+        client_reference_id: OWNER.id,
+        metadata: { userId: OWNER.id, planTarget: plan },
+      },
+    },
+  });
+  const subscriptionEvent = (type: string, id: string, status: string) => ({
+    id: `evt_${type}`,
+    type,
+    data: { object: { object: "subscription", id, status, customer: "cus_owner", items: { data: [] } } },
+  });
+
+  test("forged or unsigned events change nothing", async ({ request }) => {
+    const fake = checkoutCompleted("ultra");
+    expect((await request.post("/api/stripe/webhook", { data: fake })).status()).toBe(400);
+    expect((await send(request, fake, "whsec_attacker_guess")).status()).toBe(400);
+    expect((await ownerRow()).plan).toBe("free");
+  });
+
+  test("a paid checkout upgrades the plan, and only the current subscription can downgrade it", async ({ request }) => {
+    expect((await send(request, checkoutCompleted("ultra"))).status()).toBe(200);
+    expect(await ownerRow()).toMatchObject({ plan: "ultra", stripe_customer_id: "cus_owner", stripe_subscription_id: "sub_new" });
+
+    // An old subscription ending must not undo the new one.
+    expect((await send(request, subscriptionEvent("customer.subscription.deleted", "sub_old", "canceled"))).status()).toBe(200);
+    expect((await ownerRow()).plan).toBe("ultra");
+
+    expect((await send(request, subscriptionEvent("customer.subscription.deleted", "sub_new", "canceled"))).status()).toBe(200);
+    expect(await ownerRow()).toMatchObject({ plan: "free", stripe_subscription_id: null });
+  });
+});
+
+test.describe("free accounts per network", () => {
+  const verifierCookie = (baseURL: string) => ({
+    name: "sb-127-auth-token-code-verifier",
+    value: "base64-" + Buffer.from(JSON.stringify("test-verifier")).toString("base64url"),
+    url: baseURL,
+  });
+
+  async function signUp(playwright: { request: { newContext: (o: object) => Promise<APIRequestContext> } }, baseURL: string, n: number, ip: string) {
+    const ctx = await playwright.request.newContext({
+      baseURL,
+      extraHTTPHeaders: { "x-real-ip": ip },
+      storageState: { cookies: [{ ...verifierCookie(baseURL), domain: "127.0.0.1", path: "/", expires: -1, httpOnly: false, secure: false, sameSite: "Lax" as const }], origins: [] },
+    });
+    const res = await ctx.get(`/auth/callback?code=newuser-${n}`, { maxRedirects: 0 });
+    expect(res.status()).toBe(307);
+    expect(new URL(res.headers()["location"]).pathname).toBe("/");
+    return ctx;
+  }
+
+  test("the third new free account from one network can't upload; other networks can", async ({ playwright, baseURL }) => {
+    const ip = "203.0.113.7";
+    const presign = (ctx: APIRequestContext) =>
+      ctx.post("/api/upload/presign", { data: { fileName: "a.jpg", fileSize: 1000, contentType: "image/jpeg" } });
+
+    const first = await signUp(playwright, baseURL!, 1, ip);
+    const second = await signUp(playwright, baseURL!, 2, ip);
+    const third = await signUp(playwright, baseURL!, 3, ip);
+    const elsewhere = await signUp(playwright, baseURL!, 4, "198.51.100.9");
+
+    expect((await presign(first)).status()).toBe(200);
+    expect((await presign(second)).status()).toBe(200);
+    const blocked = await presign(third);
+    expect(blocked.status()).toBe(403);
+    expect((await blocked.json()).details).toMatch(/Upgrade/);
+    expect((await presign(elsewhere)).status()).toBe(200);
+
+    // Only a keyed hash of the address is stored, never the address itself.
+    const state = await mockState();
+    const hashes = (state as unknown as { signup_ips: { ip_hash: string }[] }).signup_ips.map((r) => r.ip_hash);
+    expect(hashes).toHaveLength(4);
+    expect(hashes.join()).not.toContain(ip);
+
+    // Signing in again later doesn't count as another account.
+    await signUp(playwright, baseURL!, 1, ip);
+    expect((await mockState() as unknown as { signup_ips: unknown[] }).signup_ips).toHaveLength(4);
+  });
+});
