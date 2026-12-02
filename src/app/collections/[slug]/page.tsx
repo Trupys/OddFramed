@@ -47,6 +47,7 @@ export default async function CollectionDetailPage({ params, searchParams }: Col
     <div className="pt-10 pb-14">
       <div className="container mx-auto px-4 lg:px-8">
         <SingleCollectionClient
+          key={collection.slug}
           initialImages={collection.images}
           sort={sortBy}
           collections={toCollectionOptions(collections)}

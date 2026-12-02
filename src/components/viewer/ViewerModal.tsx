@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { motion, AnimatePresence } from "framer-motion";
-import { X, ChevronLeft, ChevronRight, Trash2, Edit3, Check, Loader2, MapPin, Plus, Trash } from "lucide-react";
+import { X, ChevronLeft, ChevronRight, ChevronDown, Trash2, Edit3, Check, Loader2, MapPin, Plus, Trash } from "lucide-react";
 import { CollectionOption, ImageData } from "@/types";
 import { validatePhotoInput } from "@/lib/validations/photo";
 import { DEFAULT_COLLECTION_SLUG, slugify, titleFromSlug } from "@/lib/slug";
@@ -61,6 +61,84 @@ function withCurrent(options: string[], current: string): string[] {
 
 const DEFAULT_CAMERAS = ["Sony A7 IV", "Canon EOS R5", "Nikon Z7 II", "Fujifilm X-T5", "Leica Q3", "iPhone 15 Pro"];
 const DEFAULT_LENSES = ["50mm f/1.4", "24-70mm f/2.8", "85mm f/1.8", "35mm f/1.4", "70-200mm f/2.8", "16-35mm f/2.8"];
+
+// Editor field styles: one height and type size for every input and menu.
+const FIELD_BOX =
+  "w-full px-3 text-[13px] text-foreground border border-border/70 rounded-md bg-card/40 outline-none placeholder:text-muted-foreground/50 focus:border-foreground/50 focus:ring-2 focus:ring-foreground/10 transition-colors";
+const FIELD = `${FIELD_BOX} h-10 lg:h-9`;
+const LABEL = "block text-[10px] font-bold uppercase tracking-widest text-muted-foreground mb-1.5";
+
+/** A native menu styled like the text fields, with its own arrow. */
+function SelectBox({
+  id,
+  value,
+  onChange,
+  children,
+}: {
+  id: string;
+  value: string;
+  onChange: (value: string) => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="relative">
+      <select
+        id={id}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        className={`${FIELD} appearance-none pr-9 cursor-pointer truncate`}
+      >
+        {children}
+      </select>
+      <ChevronDown size={14} aria-hidden className="absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none text-muted-foreground" />
+    </div>
+  );
+}
+
+/** "Type a new name, then Add or Cancel" row (new collection, camera, lens). */
+function InlineAdd({
+  id,
+  value,
+  placeholder,
+  onChange,
+  onAdd,
+  onCancel,
+}: {
+  id: string;
+  value: string;
+  placeholder: string;
+  onChange: (value: string) => void;
+  onAdd: () => void;
+  onCancel: () => void;
+}) {
+  return (
+    <div className="flex gap-2">
+      <input
+        id={id}
+        type="text"
+        value={value}
+        autoFocus
+        maxLength={60}
+        onChange={(e) => onChange(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") onAdd();
+          if (e.key === "Escape") {
+            e.stopPropagation();
+            onCancel();
+          }
+        }}
+        placeholder={placeholder}
+        className={`${FIELD} flex-1 min-w-0`}
+      />
+      <button type="button" onClick={onAdd} className="h-10 px-3 bg-foreground text-background rounded-md text-xs font-semibold hover:opacity-90 transition-opacity">
+        Add
+      </button>
+      <button type="button" onClick={onCancel} className="h-10 px-3 border border-border rounded-md text-xs hover:bg-muted transition-colors">
+        Cancel
+      </button>
+    </div>
+  );
+}
 
 export function ViewerModal({ image, isOpen, collections, onClose, onNext, onPrev }: ViewerModalProps) {
   const router = useRouter();
@@ -327,7 +405,7 @@ export function ViewerModal({ image, isOpen, collections, onClose, onNext, onPre
           </div>
 
 
-          <div className="relative w-full wide:w-[60%] h-[45dvh] wide:h-dvh shrink-0 flex flex-col items-center justify-center p-2 wide:p-6 lg:p-12 bg-black/5">
+          <div className={`relative w-full wide:w-[60%] ${isEditing ? "h-[28dvh]" : "h-[45dvh]"} wide:h-dvh shrink-0 flex flex-col items-center justify-center p-2 wide:p-6 lg:p-12 bg-black/5 transition-[height] duration-300`}>
             
 
             <div className="absolute inset-y-0 left-1 lg:left-8 z-40 hidden wide:flex items-center">
@@ -377,7 +455,7 @@ export function ViewerModal({ image, isOpen, collections, onClose, onNext, onPre
 
 
           <div 
-            className="w-full wide:w-[40%] flex-1 min-h-0 wide:h-dvh overflow-y-auto overscroll-contain bg-white px-5 py-6 wide:px-8 wide:pt-16 wide:pb-8 lg:px-12 lg:pt-24 lg:pb-12 flex flex-col border-t wide:border-t-0 wide:border-l border-border/10"
+            className={`w-full wide:w-[40%] flex-1 min-h-0 wide:h-dvh overflow-y-auto overscroll-contain bg-white px-5 wide:px-8 lg:px-12 ${isEditing ? "pt-6 wide:pt-16 lg:pt-20" : "py-6 wide:pt-16 wide:pb-8 lg:pt-24 lg:pb-12"} flex flex-col border-t wide:border-t-0 wide:border-l border-border/10`}
             onClick={(e) => e.stopPropagation()}
           >
             {!isEditing ? (
@@ -467,334 +545,268 @@ export function ViewerModal({ image, isOpen, collections, onClose, onNext, onPre
 
               </div>
             ) : (
-              /* Enhanced Inline Edit Mode */
-              <div className="my-auto space-y-4 max-w-sm mx-auto w-full text-left animate-in fade-in">
-                <div className="flex items-center justify-between border-b border-border pb-2.5">
-                  <h3 className="text-sm font-bold uppercase tracking-wider">Edit Photo Parameters</h3>
-                  <button
-                    onClick={() => setIsEditing(false)}
-                    className="p-1 text-muted-foreground hover:text-foreground"
-                  >
-                    <X size={16} />
-                  </button>
+              /* Edit Mode: same width and calm spacing as the details view */
+              <div className="my-auto max-w-sm mx-auto w-full text-left animate-in fade-in">
+                {/* No second close button here: Cancel is always in view, Escape works,
+                    and the viewer's own X sits right above this corner. */}
+                <div className="border-b border-border/40 pb-3 mb-4">
+                  <h3 className="text-xs font-bold uppercase tracking-widest">Edit Photo Parameters</h3>
                 </div>
 
                 {editError && (
-                  <p className="text-xs text-destructive bg-destructive/10 p-2 rounded border border-destructive/20">
+                  <p className="text-xs text-destructive bg-destructive/10 p-2.5 rounded-md border border-destructive/20 mb-4">
                     {editError}
                   </p>
                 )}
 
-                <div className="space-y-3 text-xs">
-                  {/* 1. Title */}
+                {/* The photo */}
+                <div className="space-y-4">
                   <div>
-                    <label className="block text-muted-foreground font-semibold mb-1 uppercase text-[10px]">Title</label>
+                    <label htmlFor="edit-title" className={LABEL}>Title</label>
                     <input
+                      id="edit-title"
                       type="text"
                       value={formData.title}
+                      maxLength={120}
                       onChange={(e) => setFormData({ ...formData, title: e.target.value })}
-                      className="w-full px-2.5 py-1.5 border border-border rounded-md bg-transparent outline-none focus:border-foreground"
+                      className={FIELD}
                     />
                   </div>
 
-                  {/* 2. Collection Selectable & Create New Collection Link */}
                   <div>
-                    <label className="block text-muted-foreground font-semibold mb-1 uppercase text-[10px]">Collection</label>
+                    <label htmlFor="edit-collection" className={LABEL}>Collection</label>
                     {!isCreatingNewCollection ? (
-                      <div>
-                        <select
+                      <>
+                        <SelectBox
+                          id="edit-collection"
                           value={formData.collectionSlug}
-                          onChange={(e) => setFormData({ ...formData, collectionSlug: e.target.value })}
-                          className="w-full px-2.5 py-1.5 border border-border rounded-md bg-card outline-none focus:border-foreground"
+                          onChange={(value) => setFormData({ ...formData, collectionSlug: value })}
                         >
                           <option value="new-collection">New Collection</option>
                           {collectionOptions.map((c) => (
-                              <option key={c.slug} value={c.slug}>
-                                {c.title}
-                              </option>
-                            ))}
-                        </select>
+                            <option key={c.slug} value={c.slug}>
+                              {c.title}
+                            </option>
+                          ))}
+                        </SelectBox>
                         <button
                           type="button"
                           onClick={() => setIsCreatingNewCollection(true)}
-                          className="mt-1 text-[11px] font-medium text-foreground underline hover:opacity-80 flex items-center gap-1"
+                          className="mt-2 text-[11px] font-medium text-muted-foreground hover:text-foreground flex items-center gap-1 transition-colors"
                         >
                           <Plus size={12} /> Create new collection and move photo
                         </button>
-                      </div>
+                      </>
                     ) : (
-                      <div className="flex gap-1.5">
-                        <input
-                          type="text"
-                          value={newCollectionInput}
-                          autoFocus
-                          onChange={(e) => setNewCollectionInput(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter") handleCreateAndSelectCollection();
-                            if (e.key === "Escape") setIsCreatingNewCollection(false);
-                          }}
-                          placeholder="New collection name"
-                          className="flex-1 px-2.5 py-1.5 border border-border rounded-md bg-transparent outline-none focus:border-foreground"
-                        />
-                        <button
-                          type="button"
-                          onClick={handleCreateAndSelectCollection}
-                          className="px-2.5 py-1.5 bg-foreground text-background rounded-md text-[11px] font-bold"
-                        >
-                          Add
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setIsCreatingNewCollection(false)}
-                          className="px-2 py-1.5 border border-border rounded-md text-[11px]"
-                        >
-                          Cancel
-                        </button>
-                      </div>
+                      <InlineAdd
+                        id="edit-collection"
+                        value={newCollectionInput}
+                        placeholder="New collection name"
+                        onChange={setNewCollectionInput}
+                        onAdd={handleCreateAndSelectCollection}
+                        onCancel={() => setIsCreatingNewCollection(false)}
+                      />
                     )}
                   </div>
 
-                  {/* 3. Date Taken Parameter */}
                   <div>
-                    <label className="block text-muted-foreground font-semibold mb-1 uppercase text-[10px]">Date Taken</label>
+                    <label htmlFor="edit-date" className={LABEL}>Date Taken</label>
                     <input
+                      id="edit-date"
                       type="date"
                       value={formData.takenAt}
                       onChange={(e) => setFormData({ ...formData, takenAt: e.target.value })}
-                      className="w-full px-2.5 py-1.5 border border-border rounded-md bg-transparent outline-none focus:border-foreground cursor-pointer"
+                      className={`${FIELD} cursor-pointer`}
                     />
                   </div>
 
-                  {/* 4. Camera List (Select / Add / Delete) */}
                   <div>
-                    <div className="flex justify-between items-center mb-1">
-                      <label className="text-muted-foreground font-semibold uppercase text-[10px]">Camera</label>
-                      {formData.camera && camerasList.includes(formData.camera) && (
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteCamera(formData.camera)}
-                          className="text-[10px] text-destructive hover:underline flex items-center gap-0.5"
-                          title="Remove camera from list"
-                        >
-                          <Trash size={10} /> Delete camera
-                        </button>
-                      )}
-                    </div>
-
-                    {!isAddingCamera ? (
-                      <div>
-                        <select
-                          value={formData.camera}
-                          onChange={(e) => {
-                            if (e.target.value === "__add_new__") {
-                              setIsAddingCamera(true);
-                            } else {
-                              setFormData({ ...formData, camera: e.target.value });
-                            }
-                          }}
-                          className="w-full px-2.5 py-1.5 border border-border rounded-md bg-card outline-none focus:border-foreground"
-                        >
-                          <option value="">Select Camera...</option>
-                          {withCurrent(camerasList, formData.camera).map((cam) => (
-                            <option key={cam} value={cam}>
-                              {cam}
-                            </option>
-                          ))}
-                          <option value="__add_new__">+ Add Custom Camera...</option>
-                        </select>
-                      </div>
-                    ) : (
-                      <div className="flex gap-1">
-                        <input
-                          type="text"
-                          value={newCameraInput}
-                          autoFocus
-                          onChange={(e) => setNewCameraInput(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter") handleSaveCamera();
-                            if (e.key === "Escape") setIsAddingCamera(false);
-                          }}
-                          placeholder="e.g. Sony A7 IV"
-                          className="flex-1 px-2 py-1 border border-border rounded bg-transparent"
-                        />
-                        <button
-                          type="button"
-                          onClick={handleSaveCamera}
-                          className="px-2 py-1 bg-foreground text-background rounded text-[10px] font-bold"
-                        >
-                          Add
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setIsAddingCamera(false)}
-                          className="px-1.5 py-1 border rounded text-[10px]"
-                        >
-                          Cancel
-                        </button>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* 5. Lens List (Select / Add / Delete) */}
-                  <div>
-                    <div className="flex justify-between items-center mb-1">
-                      <label className="text-muted-foreground font-semibold uppercase text-[10px]">Lens</label>
-                      {formData.lens && lensesList.includes(formData.lens) && (
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteLens(formData.lens)}
-                          className="text-[10px] text-destructive hover:underline flex items-center gap-0.5"
-                          title="Remove lens from list"
-                        >
-                          <Trash size={10} /> Delete lens
-                        </button>
-                      )}
-                    </div>
-
-                    {!isAddingLens ? (
-                      <div>
-                        <select
-                          value={formData.lens}
-                          onChange={(e) => {
-                            if (e.target.value === "__add_new__") {
-                              setIsAddingLens(true);
-                            } else {
-                              setFormData({ ...formData, lens: e.target.value });
-                            }
-                          }}
-                          className="w-full px-2.5 py-1.5 border border-border rounded-md bg-card outline-none focus:border-foreground"
-                        >
-                          <option value="">Select Lens...</option>
-                          {withCurrent(lensesList, formData.lens).map((l) => (
-                            <option key={l} value={l}>
-                              {l}
-                            </option>
-                          ))}
-                          <option value="__add_new__">+ Add Custom Lens...</option>
-                        </select>
-                      </div>
-                    ) : (
-                      <div className="flex gap-1">
-                        <input
-                          type="text"
-                          value={newLensInput}
-                          autoFocus
-                          onChange={(e) => setNewLensInput(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter") handleSaveLens();
-                            if (e.key === "Escape") setIsAddingLens(false);
-                          }}
-                          placeholder="e.g. 50mm f/1.4"
-                          className="flex-1 px-2 py-1 border border-border rounded bg-transparent"
-                        />
-                        <button
-                          type="button"
-                          onClick={handleSaveLens}
-                          className="px-2 py-1 bg-foreground text-background rounded text-[10px] font-bold"
-                        >
-                          Add
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setIsAddingLens(false)}
-                          className="px-1.5 py-1 border rounded text-[10px]"
-                        >
-                          Cancel
-                        </button>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* 6. Aperture, Shutter Speed, ISO */}
-                  <div className="grid grid-cols-3 gap-2">
-                    <div>
-                      <label className="block text-muted-foreground font-semibold mb-1 uppercase text-[10px]">Aperture</label>
-                      <input
-                        type="text"
-                        value={formData.aperture}
-                        onChange={(e) => setFormData({ ...formData, aperture: e.target.value })}
-                        className="w-full px-2.5 py-1.5 border border-border rounded-md bg-transparent outline-none focus:border-foreground"
-                        placeholder="1.8"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-muted-foreground font-semibold mb-1 uppercase text-[10px]">Shutter</label>
-                      <input
-                        type="text"
-                        value={formData.shutterSpeed}
-                        onChange={(e) => setFormData({ ...formData, shutterSpeed: e.target.value })}
-                        className="w-full px-2.5 py-1.5 border border-border rounded-md bg-transparent outline-none focus:border-foreground"
-                        placeholder="1/1000"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-muted-foreground font-semibold mb-1 uppercase text-[10px]">ISO</label>
-                      <input
-                        type="text"
-                        value={formData.iso}
-                        onChange={(e) => setFormData({ ...formData, iso: e.target.value })}
-                        className="w-full px-2.5 py-1.5 border border-border rounded-md bg-transparent outline-none focus:border-foreground"
-                        placeholder="100"
-                      />
-                    </div>
-                  </div>
-
-                  {/* 7. Latitude, Longitude & Interactive Map Location Picker Button */}
-                  <div>
-                    <div className="flex justify-between items-center mb-1">
-                      <label className="text-muted-foreground font-semibold uppercase text-[10px]">GPS Coordinates</label>
-                      <button
-                        type="button"
-                        onClick={() => setIsMapPickerOpen(true)}
-                        className="text-[11px] font-bold text-foreground hover:underline flex items-center gap-1 bg-muted/60 px-2 py-0.5 rounded border border-border"
-                        title="Pick location on map"
-                      >
-                        <MapPin size={12} className="text-destructive" /> Pick on Map
-                      </button>
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-2">
-                      <input
-                        type="text"
-                        value={formData.latitude}
-                        onChange={(e) => setFormData({ ...formData, latitude: e.target.value })}
-                        className="w-full px-2.5 py-1.5 border border-border rounded-md bg-transparent outline-none focus:border-foreground"
-                        placeholder="Latitude (e.g. 35.6895)"
-                      />
-                      <input
-                        type="text"
-                        value={formData.longitude}
-                        onChange={(e) => setFormData({ ...formData, longitude: e.target.value })}
-                        className="w-full px-2.5 py-1.5 border border-border rounded-md bg-transparent outline-none focus:border-foreground"
-                        placeholder="Longitude (e.g. 139.6917)"
-                      />
-                    </div>
-                  </div>
-
-                  {/* 8. Description */}
-                  <div>
-                    <label className="block text-muted-foreground font-semibold mb-1 uppercase text-[10px]">Description</label>
+                    <label htmlFor="edit-description" className={LABEL}>Description</label>
                     <textarea
+                      id="edit-description"
                       rows={2}
                       value={formData.description}
                       onChange={(e) => setFormData({ ...formData, description: e.target.value })}
-                      className="w-full px-2.5 py-1.5 border border-border rounded-md bg-transparent outline-none focus:border-foreground resize-none"
+                      className={`${FIELD_BOX} py-2 leading-relaxed resize-none`}
                     />
                   </div>
                 </div>
 
-                <div className="flex gap-2 pt-2">
+                {/* The camera */}
+                <div className="space-y-4 border-t border-border/30 pt-4 mt-4">
+                  <div>
+                    <div className="flex justify-between items-center gap-2 mb-1.5">
+                      <label htmlFor="edit-camera" className={`${LABEL} mb-0`}>Camera</label>
+                      {formData.camera && camerasList.includes(formData.camera) && !isAddingCamera && (
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteCamera(formData.camera)}
+                          className="text-[10px] text-muted-foreground hover:text-destructive flex items-center gap-1 transition-colors"
+                          title="Remove this camera from your list"
+                        >
+                          <Trash size={10} /> Remove from list
+                        </button>
+                      )}
+                    </div>
+                    {!isAddingCamera ? (
+                      <SelectBox
+                        id="edit-camera"
+                        value={formData.camera}
+                        onChange={(value) => {
+                          if (value === "__add_new__") setIsAddingCamera(true);
+                          else setFormData({ ...formData, camera: value });
+                        }}
+                      >
+                        <option value="">Select Camera...</option>
+                        {withCurrent(camerasList, formData.camera).map((cam) => (
+                          <option key={cam} value={cam}>
+                            {cam}
+                          </option>
+                        ))}
+                        <option value="__add_new__">+ Add Custom Camera...</option>
+                      </SelectBox>
+                    ) : (
+                      <InlineAdd
+                        id="edit-camera"
+                        value={newCameraInput}
+                        placeholder="e.g. Sony A7 IV"
+                        onChange={setNewCameraInput}
+                        onAdd={handleSaveCamera}
+                        onCancel={() => setIsAddingCamera(false)}
+                      />
+                    )}
+                  </div>
+
+                  <div>
+                    <div className="flex justify-between items-center gap-2 mb-1.5">
+                      <label htmlFor="edit-lens" className={`${LABEL} mb-0`}>Lens</label>
+                      {formData.lens && lensesList.includes(formData.lens) && !isAddingLens && (
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteLens(formData.lens)}
+                          className="text-[10px] text-muted-foreground hover:text-destructive flex items-center gap-1 transition-colors"
+                          title="Remove this lens from your list"
+                        >
+                          <Trash size={10} /> Remove from list
+                        </button>
+                      )}
+                    </div>
+                    {!isAddingLens ? (
+                      <SelectBox
+                        id="edit-lens"
+                        value={formData.lens}
+                        onChange={(value) => {
+                          if (value === "__add_new__") setIsAddingLens(true);
+                          else setFormData({ ...formData, lens: value });
+                        }}
+                      >
+                        <option value="">Select Lens...</option>
+                        {withCurrent(lensesList, formData.lens).map((l) => (
+                          <option key={l} value={l}>
+                            {l}
+                          </option>
+                        ))}
+                        <option value="__add_new__">+ Add Custom Lens...</option>
+                      </SelectBox>
+                    ) : (
+                      <InlineAdd
+                        id="edit-lens"
+                        value={newLensInput}
+                        placeholder="e.g. 50mm f/1.4"
+                        onChange={setNewLensInput}
+                        onAdd={handleSaveLens}
+                        onCancel={() => setIsAddingLens(false)}
+                      />
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-3">
+                    <div className="min-w-0">
+                      <label htmlFor="edit-aperture" className={LABEL}>Aperture</label>
+                      <input
+                        id="edit-aperture"
+                        type="text"
+                        inputMode="decimal"
+                        value={formData.aperture}
+                        onChange={(e) => setFormData({ ...formData, aperture: e.target.value })}
+                        className={FIELD}
+                        placeholder="1.8"
+                      />
+                    </div>
+                    <div className="min-w-0">
+                      <label htmlFor="edit-shutter" className={LABEL}>Shutter</label>
+                      <input
+                        id="edit-shutter"
+                        type="text"
+                        value={formData.shutterSpeed}
+                        onChange={(e) => setFormData({ ...formData, shutterSpeed: e.target.value })}
+                        className={FIELD}
+                        placeholder="1/1000"
+                      />
+                    </div>
+                    <div className="min-w-0">
+                      <label htmlFor="edit-iso" className={LABEL}>ISO</label>
+                      <input
+                        id="edit-iso"
+                        type="text"
+                        inputMode="numeric"
+                        value={formData.iso}
+                        onChange={(e) => setFormData({ ...formData, iso: e.target.value })}
+                        className={FIELD}
+                        placeholder="100"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* The place */}
+                <div className="border-t border-border/30 pt-4 mt-4">
+                  <div className="flex justify-between items-center gap-2 mb-1.5">
+                    <span className={`${LABEL} mb-0`}>Location</span>
+                    <button
+                      type="button"
+                      onClick={() => setIsMapPickerOpen(true)}
+                      className="text-[11px] font-semibold text-foreground/80 hover:text-foreground flex items-center gap-1 px-2.5 py-1 rounded-full border border-border/70 hover:border-foreground/50 bg-card/40 transition-colors"
+                      title="Pick location on map"
+                    >
+                      <MapPin size={12} className="text-destructive" /> Pick on Map
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      aria-label="Latitude"
+                      value={formData.latitude}
+                      onChange={(e) => setFormData({ ...formData, latitude: e.target.value })}
+                      className={FIELD}
+                      placeholder="Latitude"
+                    />
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      aria-label="Longitude"
+                      value={formData.longitude}
+                      onChange={(e) => setFormData({ ...formData, longitude: e.target.value })}
+                      className={FIELD}
+                      placeholder="Longitude"
+                    />
+                  </div>
+                </div>
+
+                {/* Stays in view while the form scrolls on small screens */}
+                <div className="sticky bottom-0 z-10 -mx-1 px-1 pt-3 pb-6 mt-3 bg-white flex gap-2">
                   <button
                     disabled={isSaving}
                     onClick={() => setIsEditing(false)}
-                    className="flex-1 py-2 rounded-lg border border-border font-medium hover:bg-muted transition-colors text-xs"
+                    className="flex-1 h-10 rounded-lg border border-border bg-card font-medium hover:bg-muted transition-colors text-xs"
                   >
                     Cancel
                   </button>
                   <button
                     disabled={isSaving}
                     onClick={handleSaveEdit}
-                    className="flex-1 py-2 rounded-lg bg-foreground text-background font-medium hover:opacity-90 transition-opacity text-xs flex items-center justify-center gap-1.5 disabled:opacity-50"
+                    className="flex-1 h-10 rounded-lg bg-foreground text-background font-medium hover:opacity-90 transition-opacity text-xs flex items-center justify-center gap-1.5 disabled:opacity-50 whitespace-nowrap"
                   >
                     {isSaving ? <Loader2 size={14} className="animate-spin" /> : <Check size={14} />} Save Parameters
                   </button>

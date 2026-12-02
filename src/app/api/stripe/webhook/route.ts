@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import type Stripe from 'stripe';
 import { isPaidPlan, planForPriceId, verifyWebhook } from '@/lib/stripe';
 import { createAdminClient, hasAdminClient } from '@/lib/supabase/admin';
+import { env } from '@/lib/env';
 
 /**
  * Stripe → plan changes. Every event must carry a valid Stripe signature;
@@ -12,7 +13,7 @@ import { createAdminClient, hasAdminClient } from '@/lib/supabase/admin';
  * customer.subscription.updated, customer.subscription.deleted.
  */
 export async function POST(req: NextRequest) {
-  const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
+  const webhookSecret = env("STRIPE_WEBHOOK_SECRET");
   if (!webhookSecret || !hasAdminClient()) {
     return NextResponse.json({ error: 'Webhook not configured' }, { status: 503 });
   }

@@ -8,6 +8,7 @@ import {
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { ALLOWED_IMAGE_TYPES } from "@/lib/constants";
+import { env } from "@/lib/env";
 
 /**
  * Cloudflare R2 access (S3-compatible API).
@@ -18,11 +19,11 @@ import { ALLOWED_IMAGE_TYPES } from "@/lib/constants";
  * Optional: R2_ENDPOINT, to point at a local S3-compatible server in tests.
  */
 function config() {
-  const accountId = process.env.R2_ACCOUNT_ID;
-  const accessKeyId = process.env.R2_ACCESS_KEY_ID;
-  const secretAccessKey = process.env.R2_SECRET_ACCESS_KEY;
-  const bucket = process.env.R2_BUCKET_NAME;
-  const publicUrl = process.env.NEXT_PUBLIC_R2_PUBLIC_URL;
+  const accountId = env("R2_ACCOUNT_ID");
+  const accessKeyId = env("R2_ACCESS_KEY_ID");
+  const secretAccessKey = env("R2_SECRET_ACCESS_KEY");
+  const bucket = env("R2_BUCKET_NAME");
+  const publicUrl = env("NEXT_PUBLIC_R2_PUBLIC_URL");
   if (!accountId || !accessKeyId || !secretAccessKey || !bucket || !publicUrl) {
     throw new Error(
       "Photo storage is not configured. Set R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_BUCKET_NAME and NEXT_PUBLIC_R2_PUBLIC_URL.",
@@ -34,7 +35,7 @@ function config() {
     secretAccessKey,
     bucket,
     publicUrl: publicUrl.replace(/\/+$/, ""),
-    endpoint: process.env.R2_ENDPOINT || `https://${accountId}.r2.cloudflarestorage.com`,
+    endpoint: env("R2_ENDPOINT") || `https://${accountId}.r2.cloudflarestorage.com`,
   };
 }
 
@@ -47,7 +48,7 @@ export function getR2Client(): S3Client {
     region: "auto",
     endpoint,
     credentials: { accessKeyId, secretAccessKey },
-    forcePathStyle: Boolean(process.env.R2_ENDPOINT),
+    forcePathStyle: Boolean(env("R2_ENDPOINT")),
     // R2 does not support the SDK's default CRC32 checksums on uploads;
     // Cloudflare recommends only sending them when an operation requires it.
     requestChecksumCalculation: "WHEN_REQUIRED",

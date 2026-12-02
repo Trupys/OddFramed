@@ -56,9 +56,11 @@ export function CreateCollectionCard() {
             setTitleInput("");
             setIsOpen(true);
           }}
-          className="max-w-full px-5 sm:px-6 py-3 border border-border/80 text-foreground/80 hover:text-foreground bg-card/30 hover:bg-muted/50 hover:border-foreground/60 transition-all rounded-full text-xs font-bold uppercase tracking-widest flex items-center justify-center gap-2 text-center shadow-sm cursor-pointer"
+          aria-label="New collection"
+          title="New collection"
+          className="h-14 w-14 sm:h-16 sm:w-16 border border-border/80 text-foreground/70 hover:text-foreground bg-card/30 hover:bg-muted/50 hover:border-foreground/60 transition-all rounded-full flex items-center justify-center shadow-sm cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground/30"
         >
-          <Plus size={16} strokeWidth={2.5} className="shrink-0" /> <span>New Collection</span>
+          <Plus size={24} strokeWidth={2} aria-hidden />
         </button>
       ) : (
         /* Inline Modal Box */

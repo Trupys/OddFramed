@@ -43,5 +43,8 @@ viewer that stacks image above details on narrow screens, header/footer heights 
 - Free accounts per network: `src/lib/signup-guard.ts` (hashed addresses only). Blocked free accounts can browse but not upload.
 - Plan limits live in `src/lib/constants.ts` AND in the database (`supabase/migrations/..._security_and_quotas.sql`). Change both together.
 - Photo files live in Cloudflare R2 (`photos.oddframed.com`). Resized variants come from `src/lib/images.ts`.
+- The server only stores JPEG, PNG, WebP, AVIF and GIF. Every other format (HEIC, TIFF, RAW…) is converted to JPEG in the browser (`src/lib/photo-prepare.ts`); metadata is read before conversion (`src/lib/exif.ts`, `src/lib/photo-format.ts`). Test photos for these formats are made by `tests/fixtures/make-photo-formats.py`.
+- Server settings are read through `env()` in `src/lib/env.ts` (trims spaces and quotes pasted into Vercel).
+- The photo grid is laid out in JavaScript columns (`Gallery.tsx`), not CSS multi-column: Safari mis-draws hover effects inside multi-column layouts.
 - Schema changes go in `supabase/migrations/` as SQL files.
 - Tests and CI never use the real database. They use `tests/mock-supabase.mjs` and `tests/fixtures/`.

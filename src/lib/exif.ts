@@ -1,5 +1,22 @@
 // Reads a photo's embedded metadata in the browser before upload.
 // exifr is loaded on demand so it only downloads when someone uploads.
+//
+// Order: exifr (JPEG, HEIC, AVIF, PNG, TIFF and TIFF-based RAW), then our own
+// readers for what exifr can't open (WebP, JPEG XL, Canon CR3, Olympus ORF,
+// Panasonic RW2), then XMP text for anything still missing (some apps write
+// the location only there).
+
+import {
+  cr3Tags,
+  findXmp,
+  jxlExif,
+  readTiffTags,
+  sniffPhoto,
+  webpExif,
+  xmpTags,
+  type CameraTags,
+  type PhotoKind,
+} from "@/lib/photo-format";
 
 export interface PhotoMetadata {
   lat?: number;
@@ -13,37 +30,81 @@ export interface PhotoMetadata {
   iso?: string;
   width?: number;
   height?: number;
+  /** EXIF orientation (1–8); used when converting RAW previews. Not uploaded. */
+  orientation?: number;
 }
 
-interface ExifTags {
-  latitude?: number;
-  longitude?: number;
-  DateTimeOriginal?: Date;
-  CreateDate?: Date;
-  Make?: string;
-  Model?: string;
-  LensModel?: string;
-  FNumber?: number;
-  ExposureTime?: number;
-  ISO?: number;
+const EXIFR_OPTIONS = {
+  tiff: true,
+  exif: true,
+  gps: true,
+  ifd1: false,
+  xmp: false,
+  icc: false,
+  iptc: false,
+  jfif: false,
+  ihdr: false,
+  // Keep Orientation as a number (1–8) instead of a description.
+  translateValues: false,
+};
+
+async function exifrTags(data: Uint8Array): Promise<CameraTags | null> {
+  try {
+    const exifr = (await import("exifr")).default;
+    return ((await exifr.parse(data, EXIFR_OPTIONS)) as CameraTags | undefined) ?? null;
+  } catch {
+    return null;
+  }
 }
 
-export async function readPhotoMetadata(file: File): Promise<PhotoMetadata> {
+async function cameraTags(data: Uint8Array, kind: PhotoKind): Promise<CameraTags | null> {
+  if (kind === "webp") {
+    const tiff = webpExif(data);
+    return tiff ? exifrTags(tiff) : null;
+  }
+  if (kind === "jxl") {
+    const tiff = jxlExif(data);
+    return tiff ? exifrTags(tiff) : null;
+  }
+  if (kind === "cr3") return cr3Tags(data);
+  const tags = await exifrTags(data);
+  if (tags) return tags;
+  // RAW variants exifr doesn't recognise (ORF, RW2) are still TIFF inside.
+  return kind === "tiff" ? readTiffTags(data) : null;
+}
+
+/** Fills only the fields `base` is missing. */
+function merge(base: CameraTags | null, extra: CameraTags): CameraTags {
+  const out: CameraTags = { ...(base ?? {}) };
+  for (const [key, value] of Object.entries(extra) as [keyof CameraTags, CameraTags[keyof CameraTags]][]) {
+    if (out[key] === undefined && value !== undefined) (out as Record<string, unknown>)[key] = value;
+  }
+  // Coordinates only count as a pair.
+  if (base?.latitude === undefined || base?.longitude === undefined) {
+    out.latitude = extra.latitude ?? base?.latitude;
+    out.longitude = extra.longitude ?? base?.longitude;
+  }
+  return out;
+}
+
+/**
+ * The photo's location, date, camera settings and size.
+ * Pass the file's bytes if they're already read, to avoid reading twice.
+ */
+export async function readPhotoMetadata(file: File, bytes?: Uint8Array): Promise<PhotoMetadata> {
   const result: PhotoMetadata = {};
 
   try {
-    const exifr = (await import("exifr")).default;
-    const tags = (await exifr.parse(file, {
-      tiff: true,
-      exif: true,
-      gps: true,
-      ifd1: false,
-      xmp: false,
-      icc: false,
-      iptc: false,
-      jfif: false,
-      ihdr: false,
-    })) as ExifTags | undefined;
+    const data = bytes ?? new Uint8Array(await file.arrayBuffer());
+    const kind = sniffPhoto(data);
+    let tags = await cameraTags(data, kind);
+
+    const hasLocation = isFiniteNumber(tags?.latitude) && isFiniteNumber(tags?.longitude);
+    const hasDate = tags?.DateTimeOriginal instanceof Date || tags?.CreateDate instanceof Date;
+    if (!hasLocation || !hasDate || !tags?.Model) {
+      const xmp = findXmp(data);
+      if (xmp) tags = merge(tags, xmpTags(xmp));
+    }
 
     if (tags) {
       const { latitude, longitude } = tags;
@@ -55,26 +116,19 @@ export async function readPhotoMetadata(file: File): Promise<PhotoMetadata> {
       const taken = tags.DateTimeOriginal ?? tags.CreateDate;
       if (taken instanceof Date && !isNaN(taken.getTime())) result.takenAt = taken.toISOString();
 
-      const make = tags.Make?.trim() ?? "";
-      const model = tags.Model?.trim() ?? "";
+      const make = typeof tags.Make === "string" ? tags.Make.trim() : "";
+      const model = typeof tags.Model === "string" ? tags.Model.trim() : "";
       const camera = model.toLowerCase().startsWith(make.toLowerCase()) ? model : `${make} ${model}`.trim();
       if (camera) result.camera = camera;
-      if (tags.LensModel?.trim()) result.lens = tags.LensModel.trim();
+      if (typeof tags.LensModel === "string" && tags.LensModel.trim()) result.lens = tags.LensModel.trim();
       if (isFiniteNumber(tags.FNumber) && tags.FNumber > 0) result.aperture = String(Math.round(tags.FNumber * 10) / 10);
       if (isFiniteNumber(tags.ExposureTime) && tags.ExposureTime > 0) result.shutterSpeed = formatExposure(tags.ExposureTime);
-      if (isFiniteNumber(tags.ISO) && tags.ISO > 0) result.iso = String(tags.ISO);
+      const iso = Array.isArray(tags.ISO) ? tags.ISO[0] : tags.ISO;
+      if (isFiniteNumber(iso) && iso > 0) result.iso = String(iso);
+      if (isFiniteNumber(tags.Orientation) && tags.Orientation >= 1 && tags.Orientation <= 8) result.orientation = tags.Orientation;
     }
   } catch (error) {
     console.warn("Could not read photo metadata:", error);
-  }
-
-  try {
-    const bitmap = await createImageBitmap(file);
-    result.width = bitmap.width;
-    result.height = bitmap.height;
-    bitmap.close();
-  } catch {
-    // Not decodable here; dimensions stay unknown.
   }
 
   return result;

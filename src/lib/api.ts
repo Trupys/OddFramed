@@ -23,6 +23,15 @@ export async function readJson(req: Request): Promise<Record<string, unknown> | 
   }
 }
 
+/** R2 errors that mean the server's storage keys are wrong, not the photo. */
+const STORAGE_KEY_ERRORS = new Set(["SignatureDoesNotMatch", "InvalidAccessKeyId", "AccessDenied", "InvalidArgument", "Unauthorized"]);
+
 export function errorMessage(err: unknown, fallback: string): string {
+  const name = (err as { name?: string; $metadata?: unknown } | null)?.name;
+  if (err && typeof err === "object" && "$metadata" in err && name && STORAGE_KEY_ERRORS.has(name)) {
+    // The details stay in the server log; the person uploading can't fix this.
+    console.error("Photo storage rejected the server's access key:", name);
+    return "Photo storage is temporarily unavailable, so the photo wasn't saved. Please try again later.";
+  }
   return err instanceof Error && err.message ? err.message : fallback;
 }

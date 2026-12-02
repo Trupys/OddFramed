@@ -1,6 +1,7 @@
 "use client";
 
-import { usePathname, useRouter } from "next/navigation";
+import { useState } from "react";
+import { usePathname } from "next/navigation";
 import { Upload } from "lucide-react";
 import { CollectionOption, ImageData } from "@/types";
 import { Gallery } from "@/components/gallery/Gallery";
@@ -27,9 +28,15 @@ function photoTime(image: ImageData): number {
   return Date.parse(image.takenAt || image.createdAt) || 0;
 }
 
-export function SingleCollectionClient({ initialImages, sort, collections }: SingleCollectionClientProps) {
-  const router = useRouter();
+export function SingleCollectionClient({ initialImages, sort: initialSort, collections }: SingleCollectionClientProps) {
   const pathname = usePathname();
+  // Sorting happens right here in the browser (instantly); the address bar is
+  // updated too, so a reload or a shared link keeps the same order.
+  const [sort, setSort] = useState<PhotoSort>(initialSort);
+  const changeSort = (next: PhotoSort) => {
+    setSort(next);
+    window.history.replaceState(window.history.state, "", next === "newest" ? pathname : `${pathname}?sort=${next}`);
+  };
 
   const sortedImages = [...initialImages].sort((a, b) => {
     if (sort === "oldest") {
@@ -77,7 +84,7 @@ export function SingleCollectionClient({ initialImages, sort, collections }: Sin
           <SortPill
             value={sort}
             options={SORT_OPTIONS}
-            onChange={(next) => router.replace(next === "newest" ? pathname : `${pathname}?sort=${next}`, { scroll: false })}
+            onChange={changeSort}
           />
         </div>
       )}

@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { test, expect, type APIRequestContext, type Page } from "@playwright/test";
 import Stripe from "stripe";
 import {
+  MOCK_R2,
   OTHER_USER,
   OWNER,
   loginAs,
@@ -131,6 +132,86 @@ test.describe("signed in", () => {
     expect(saved.longitude).toBeNull();
   });
 
+  test("location is read from WebP, PNG and XMP-only photos", async ({ page }) => {
+    await page.goto("/collections");
+    await openProfileMenu(page);
+    await page.getByRole("menuitem", { name: "Upload" }).click();
+    await page.locator('input[type="file"]').setInputFiles(["webp-gps.webp", "png-gps.png", "xmp-gps.jpg"].map((f) => path.join(IMAGES, f)));
+    for (const name of ["webp-gps", "png-gps", "xmp-gps"]) await expect(page.locator(`img[alt="${name}"]`)).toBeVisible();
+    await expect(page.getByText(/missing location/)).toHaveCount(0);
+    await page.getByRole("button", { name: /Upload All/ }).click();
+    await expect(page.getByRole("heading", { name: "Upload Photos" })).toBeHidden({ timeout: 15_000 });
+
+    const photos = await ownerPhotos();
+    const expected = {
+      "webp-gps": { lat: 54.6872, lng: 25.2797, camera: "FUJIFILM X-T5", ext: ".webp" },
+      "png-gps": { lat: 54.8985, lng: 23.9036, camera: "Apple iPhone 15 Pro", ext: ".png" },
+      "xmp-gps": { lat: 55.707, lng: 21.135, camera: "SONY ILCE-7M4", ext: ".jpg" },
+    };
+    for (const [title, want] of Object.entries(expected)) {
+      const saved = photos.find((p) => p.title === title)!;
+      expect(saved, title).toBeTruthy();
+      expect(Math.abs(Number(saved.latitude) - want.lat), title).toBeLessThan(1e-3);
+      expect(Math.abs(Number(saved.longitude) - want.lng), title).toBeLessThan(1e-3);
+      expect(saved.camera, title).toBe(want.camera);
+      expect(String(saved.r2_key), title).toMatch(new RegExp(`\\${want.ext}$`));
+    }
+  });
+
+  test("RAW, HEIC and TIFF photos are converted to JPEG and keep their camera data", async ({ page }) => {
+    await page.goto("/collections");
+    await openProfileMenu(page);
+    await page.getByRole("menuitem", { name: "Upload" }).click();
+    await page.locator('input[type="file"]').setInputFiles(["canon-r6.dng", "canon-r5.cr3", "iphone.heic", "scan.tiff"].map((f) => path.join(IMAGES, f)));
+    // HEIC needs the WebAssembly decoder in Chrome, so allow it time to load.
+    for (const name of ["canon-r6", "canon-r5", "iphone", "scan"]) await expect(page.locator(`img[alt="${name}"]`)).toBeVisible({ timeout: 30_000 });
+    await page.getByRole("button", { name: /Upload All/ }).click();
+    await page.getByRole("button", { name: "Proceed Anyway" }).click(); // the TIFF scan has no location
+    await expect(page.getByRole("heading", { name: "Upload Photos" })).toBeHidden({ timeout: 30_000 });
+
+    const photos = await ownerPhotos();
+    const byTitle = (title: string) => photos.find((p) => p.title === title)!;
+
+    // DNG: preview turned upright (camera held sideways), all settings kept.
+    expect(byTitle("canon-r6")).toMatchObject({
+      camera: "Canon EOS R6",
+      lens: "RF 24-70mm F2.8 L IS USM",
+      aperture: "2.8",
+      shutter_speed: "1/250",
+      iso: "400",
+      width: 1200,
+      height: 1800,
+    });
+    expect(Math.abs(Number(byTitle("canon-r6").latitude) - 55.3036)).toBeLessThan(1e-3);
+    expect(String(byTitle("canon-r6").taken_at)).toMatch(/^2025-08-15T/);
+
+    // CR3: Canon's own metadata boxes.
+    expect(byTitle("canon-r5")).toMatchObject({ camera: "Canon EOS R5", iso: "400", width: 1800, height: 1200 });
+    expect(Math.abs(Number(byTitle("canon-r5").longitude) - 24.9343)).toBeLessThan(1e-3);
+
+    // HEIC (iPhone) and TIFF: decoded and saved as JPEG.
+    expect(Math.abs(Number(byTitle("iphone").latitude) - 48.8584)).toBeLessThan(1e-3);
+    expect(byTitle("iphone")).toMatchObject({ camera: "Canon EOS R50", width: 600, height: 400 });
+    expect(byTitle("scan").latitude).toBeNull();
+
+    for (const title of ["canon-r6", "canon-r5", "iphone", "scan"]) {
+      const key = String(byTitle(title).r2_key);
+      expect(key, title).toMatch(/\.jpg$/);
+      const stored = new Uint8Array(await (await fetch(`${MOCK_R2}/photo-storage/${key}`)).arrayBuffer());
+      expect([stored[0], stored[1], stored[2]], title).toEqual([0xff, 0xd8, 0xff]); // a real JPEG
+    }
+  });
+
+  test("a file that isn't a photo is explained and not uploaded", async ({ page }) => {
+    await page.goto("/collections");
+    await openProfileMenu(page);
+    await page.getByRole("menuitem", { name: "Upload" }).click();
+    const message = new Promise<string>((resolve) => page.once("dialog", (d) => { resolve(d.message()); d.accept(); }));
+    await page.locator('input[type="file"]').setInputFiles(path.join(IMAGES, "broken.nef"));
+    expect(await message).toMatch(/broken\.nef: .*couldn't be opened/);
+    await expect(page.getByText("Click or drag photos here")).toBeVisible();
+  });
+
   test("the free plan's photo limit blocks uploads and offers an upgrade", async ({ page }) => {
     await seedRows(
       "photos",
@@ -215,13 +296,13 @@ test.describe("signed in", () => {
 
   test("create a collection, including non-English names", async ({ page }) => {
     await page.goto("/collections");
-    await page.getByRole("button", { name: /New Collection/ }).click();
+    await page.getByRole("button", { name: "New collection" }).click();
     await page.getByPlaceholder("e.g. Architecture 2026").fill("Vilnius Senamiestis");
     await page.getByRole("button", { name: "Save" }).click();
     await expect(page.getByRole("heading", { name: "Vilnius Senamiestis" })).toBeVisible();
     expect((await mockState()).collections.find((c) => c.slug === "vilnius-senamiestis")).toBeTruthy();
 
-    await page.getByRole("button", { name: /New Collection/ }).click();
+    await page.getByRole("button", { name: "New collection" }).click();
     await page.getByPlaceholder("e.g. Architecture 2026").fill("Lisbon");
     await page.getByRole("button", { name: "Save" }).click();
     await expect(page.getByText("A collection with this name already exists")).toBeVisible();
@@ -340,6 +421,31 @@ test.describe("signed in", () => {
     await expect(page.locator('img[alt="phone"]')).toHaveCount(0);
   });
 
+  test("a link to one photo scrolls to it, even on a full page load", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 600 }); // one column: the last photo starts off screen
+    await page.goto("/collections/lisbon");
+    const last = await page.locator("[data-image-card]").last().getAttribute("id");
+    await page.goto("about:blank");
+    await page.goto(`/collections/lisbon#${last}`);
+    await expect(page.locator(`[id="${last}"]`)).toBeInViewport({ timeout: 5_000 });
+  });
+
+  test("the whole sort control opens its menu, and sorting is instant", async ({ page }) => {
+    await page.goto("/collections/iceland");
+    const pill = page.locator("select").locator("..");
+    const [pillBox, selectBox] = [await pill.boundingBox(), await page.locator("select").boundingBox()];
+    // The (invisible) menu covers the entire pill, including the "Sort:" label and icons.
+    expect(selectBox!.width).toBeGreaterThanOrEqual(pillBox!.width - 2); // inside its 1px border
+    expect(selectBox!.height).toBeGreaterThanOrEqual(pillBox!.height - 2);
+    expect(Math.abs(selectBox!.x - pillBox!.x)).toBeLessThanOrEqual(1);
+    let navigations = 0;
+    page.on("request", (r) => { if (r.isNavigationRequest() || r.url().includes("_rsc")) navigations++; });
+    await page.locator("select").selectOption("title");
+    await expect(page).toHaveURL(/sort=title/);
+    await expect(page.locator("[data-image-card]").first()).toHaveAttribute("id", "p06");
+    expect(navigations).toBe(0); // sorted in the browser, no server round trip
+  });
+
   test("map pin opens its collection at that photo", async ({ page }) => {
     await page.goto("/");
     const pin = page.locator(".mapboxgl-marker img").first();
@@ -357,7 +463,7 @@ test.describe("privacy between users", () => {
 
   test("another user sees none of the owner's photos or collections", async ({ page }) => {
     await page.goto("/collections");
-    await expect(page.getByRole("button", { name: /New Collection/ })).toBeVisible();
+    await expect(page.getByRole("button", { name: "New collection" })).toBeVisible();
     await expect(page.locator("h3")).toHaveCount(0);
     await openProfileMenu(page, OTHER_USER.full_name);
     await expect(page.getByText("0 / 20 photos")).toBeVisible();

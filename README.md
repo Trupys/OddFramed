@@ -20,6 +20,17 @@ Built with Next.js 16, React 19, Tailwind CSS 4 and Mapbox GL. Data is stored in
    npm run dev
    ```
 
+**Project on an iCloud-synced Desktop or Documents folder?** macOS offloads
+files to iCloud when the disk gets full, and `node_modules` (tens of
+thousands of files) then makes the dev server, builds and installs crawl or
+fail. Tell iCloud to skip the generated folders (run once in the project):
+
+```bash
+xattr -w 'com.apple.fileprovider.ignore#P' 1 node_modules .next
+```
+
+Moving the project to a folder outside iCloud (e.g. `~/Projects`) avoids it entirely.
+
 ## How it works
 
 | Page | What it shows |
@@ -33,6 +44,7 @@ Built with Next.js 16, React 19, Tailwind CSS 4 and Mapbox GL. Data is stored in
 - Pages are rendered per request, so new uploads appear immediately.
 - Plan limits (photos and storage) are checked by the app and enforced again by the database.
 - `src/lib/images.ts` requests smaller versions of photos through Cloudflare Image Transformations, once `NEXT_PUBLIC_IMAGE_RESIZE_HOST` is set.
+- Photo formats: JPEG, PNG, WebP, AVIF and GIF are uploaded as they are. HEIC/HEIF, TIFF, JPEG XL, BMP and camera RAW files (DNG, CR2, CR3, NEF, ARW, RAF, ORF, RW2, PEF and more) are converted to a high-quality JPEG in the browser first (`src/lib/photo-prepare.ts`): RAW files use the camera's own embedded preview. Location, date and camera data are read from EXIF, Canon CR3 blocks or XMP (`src/lib/exif.ts`, `src/lib/photo-format.ts`). The original RAW/HEIC file is not stored.
 
 ## Database
 
@@ -63,7 +75,7 @@ CI (`.github/workflows/ci.yml`) runs lint, typecheck and a build on every push a
 
 ## Deployment
 
-Vercel builds from `main`. Set the variables from `.env.example` in the Vercel project settings. The build pre-renders every page, so it fails loudly if Supabase can't be reached, rather than publishing an empty site.
+Vercel builds from `main`. Set the variables from `.env.example` in the Vercel project settings. Paste values without quotes; stray quotes and spaces are removed by the server anyway (`src/lib/env.ts`), because a quoted R2 secret makes every upload fail with "The request signature we calculated does not match". The build pre-renders every page, so it fails loudly if Supabase can't be reached, rather than publishing an empty site.
 
 ## Going live checklist
 

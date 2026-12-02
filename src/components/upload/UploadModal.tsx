@@ -9,7 +9,9 @@ import { DayPicker } from 'react-day-picker';
 import { format, parseISO } from 'date-fns';
 import 'react-day-picker/style.css';
 import { readPhotoMetadata, type PhotoMetadata } from '@/lib/exif';
-import { ALLOWED_IMAGE_TYPES } from '@/lib/constants';
+import { PHOTO_EXTENSIONS } from '@/lib/photo-format';
+import { preparePhoto, PhotoNotSupportedError, MAX_ORIGINAL_BYTES } from '@/lib/photo-prepare';
+import { formatBytes } from '@/lib/constants';
 import { PricingModal } from '@/components/pricing/PricingModal';
 import { useIsClient } from '@/lib/use-is-client';
 
@@ -24,12 +26,15 @@ type UploadModalProps = {
   paymentsEnabled?: boolean;
 };
 
-const ACCEPTED_EXTENSIONS = Object.values(ALLOWED_IMAGE_TYPES).flat();
-const ACCEPT_ATTRIBUTE = [...Object.keys(ALLOWED_IMAGE_TYPES), ...ACCEPTED_EXTENSIONS.map((ext) => `.${ext}`)].join(",");
+// "image/*" lets phones offer their photo library (iPhones then hand over
+// HEIC photos as JPEG); the extensions add RAW files from cameras.
+const ACCEPT_ATTRIBUTE = ["image/*", ...PHOTO_EXTENSIONS.map((ext) => `.${ext}`)].join(",");
 
 function isAcceptedFile(file: File): boolean {
   const ext = file.name.toLowerCase().split(".").pop() ?? "";
-  return ACCEPTED_EXTENSIONS.includes(ext);
+  if (PHOTO_EXTENSIONS.includes(ext)) return true;
+  // Unusual extensions are fine if the browser knows it's an image (never SVG: it can hold scripts).
+  return file.type.startsWith("image/") && file.type !== "image/svg+xml";
 }
 
 /** Camera settings read from the file, sent along with the upload. */
@@ -87,6 +92,8 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
   const [isUploadingGlobal, setIsUploadingGlobal] = useState(false);
   const [mapStyle, setMapStyle] = useState('mapbox://styles/mapbox/light-v11');
   const [isPricingModalOpen, setIsPricingModalOpen] = useState(false);
+  /** Files still being read and converted (shown as "Preparing…" tiles). */
+  const [preparing, setPreparing] = useState(0);
   
   const [viewState, setViewState] = useState({
     longitude: 0,
@@ -109,39 +116,59 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
   };
 
   const addFiles = async (files: File[]) => {
-    const newItems: UploadItem[] = [];
-
     const skipped = files.filter((file) => !isAcceptedFile(file));
     if (skipped.length > 0) {
       window.alert(
-        `Skipped ${skipped.length} file${skipped.length === 1 ? "" : "s"} (${skipped.map((f) => f.name).slice(0, 3).join(", ")}${skipped.length > 3 ? ", …" : ""}). Only JPG, PNG, WEBP, AVIF and GIF photos are supported.`
+        `Skipped ${skipped.length} file${skipped.length === 1 ? "" : "s"} (${skipped.map((f) => f.name).slice(0, 3).join(", ")}${skipped.length > 3 ? ", …" : ""}). They aren't photos.`
       );
     }
 
-    for (const file of files.filter(isAcceptedFile)) {
-      const url = URL.createObjectURL(file);
-      objectUrlsRef.current.add(url);
+    const accepted = files.filter(isAcceptedFile);
+    const failed: string[] = [];
+    setPreparing((n) => n + accepted.length);
 
-      // Read the photo's own metadata: GPS, date taken, camera settings, size.
-      const meta = await readPhotoMetadata(file);
-      const gps = meta.lat !== undefined && meta.lng !== undefined ? { lat: meta.lat, lng: meta.lng } : null;
+    for (const file of accepted) {
+      try {
+        if (file.size > MAX_ORIGINAL_BYTES) {
+          throw new PhotoNotSupportedError(`It's larger than ${formatBytes(MAX_ORIGINAL_BYTES)}.`);
+        }
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        // The photo's own metadata (GPS, date taken, camera settings), then a
+        // version every browser can show (RAW, HEIC and TIFF become JPEG).
+        const meta = await readPhotoMetadata(file, bytes);
+        const prepared = await preparePhoto(file, bytes, meta.orientation);
+        meta.width = prepared.width;
+        meta.height = prepared.height;
 
-      newItems.push({
-        id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`,
-        file,
-        previewUrl: url,
-        name: file.name.replace(/\.[^.]+$/, "") || "",
-        date: meta.takenAt || new Date(file.lastModified || Date.now()).toISOString(),
-        location: gps ? `${gps.lat.toFixed(4)}, ${gps.lng.toFixed(4)}` : "",
-        coordinates: gps || undefined,
-        status: 'pending',
-        progress: 0,
-        meta,
-        collection: defaultCollection,
-      });
+        const url = URL.createObjectURL(prepared.file);
+        objectUrlsRef.current.add(url);
+        const gps = meta.lat !== undefined && meta.lng !== undefined ? { lat: meta.lat, lng: meta.lng } : null;
+
+        const item: UploadItem = {
+          id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`,
+          file: prepared.file,
+          previewUrl: url,
+          name: file.name.replace(/\.[^.]+$/, "") || "",
+          date: meta.takenAt || new Date(file.lastModified || Date.now()).toISOString(),
+          location: gps ? `${gps.lat.toFixed(4)}, ${gps.lng.toFixed(4)}` : "",
+          coordinates: gps || undefined,
+          status: 'pending',
+          progress: 0,
+          meta,
+          collection: defaultCollection,
+        };
+        setItems(prev => [...prev, item]);
+      } catch (error) {
+        console.warn(`Could not prepare ${file.name}:`, error);
+        failed.push(`${file.name}: ${error instanceof PhotoNotSupportedError ? error.message : "This file couldn't be opened."}`);
+      } finally {
+        setPreparing((n) => n - 1);
+      }
     }
 
-    setItems(prev => [...prev, ...newItems]);
+    if (failed.length > 0) {
+      window.alert(`${failed.length === 1 ? "This photo" : "These photos"} couldn't be added:\n\n${failed.slice(0, 5).join("\n")}${failed.length > 5 ? "\n…" : ""}`);
+    }
   };
 
   const handleDragOver = (e: React.DragEvent) => {
@@ -478,7 +505,7 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
 
         {/* Main Content */}
         <div className="overflow-y-auto flex flex-col bg-background relative min-h-[40vh]">
-          {items.length === 0 ? (
+          {items.length === 0 && preparing === 0 ? (
             // Dropzone Empty State
             <div 
               className={`flex-1 flex flex-col items-center justify-center p-12 transition-colors cursor-pointer ${
@@ -494,7 +521,7 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
               </div>
               <p className="text-lg font-medium">Click or drag photos here</p>
               <p className="text-xs text-muted-foreground/80 mt-1.5 max-w-md text-center">
-                Supports JPG, PNG, WEBP, AVIF and GIF
+                JPG, HEIC, PNG, WebP, AVIF, TIFF and RAW files (DNG, CR3, NEF, ARW, RAF and more)
               </p>
             </div>
           ) : selectedItem ? (
@@ -709,7 +736,7 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
 
                     {/* Error Overlay */}
                     {item.status === 'error' && (
-                      <div className="absolute inset-0 bg-destructive/90 flex flex-col items-center justify-center p-2 z-20 text-white text-center">
+                      <div className="absolute inset-0 bg-destructive/90 flex flex-col items-center justify-center p-2 z-20 text-white text-center" title={item.errorMessage || 'Upload failed'}>
                         <AlertCircle size={18} className="mb-1" />
                         <span className="text-[9px] font-medium line-clamp-2 px-1 mb-1">{item.errorMessage || 'Upload failed'}</span>
                         {(item.errorMessage?.includes('limit') || item.errorMessage?.includes('quota') || item.errorMessage?.includes('Quota')) && (
@@ -752,6 +779,17 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
                   </div>
                 ))}
                 
+                {/* Photos still being read / converted */}
+                {Array.from({ length: preparing }, (_, i) => (
+                  <div
+                    key={`preparing-${i}`}
+                    className="aspect-square rounded-md border border-dashed border-border flex flex-col items-center justify-center gap-1.5 text-muted-foreground"
+                  >
+                    <Loader2 size={18} className="animate-spin" />
+                    <span className="text-[10px] font-medium">Preparing…</span>
+                  </div>
+                ))}
+
                 {/* Add More Tile */}
                 {!isUploadingGlobal && (
                   <div 
@@ -786,7 +824,7 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
             <div className="flex gap-2">
               {!selectedItem ? (
                 <button 
-                  disabled={isUploadingGlobal || items.length === 0}
+                  disabled={isUploadingGlobal || items.length === 0 || preparing > 0}
                   onClick={handleUploadAttempt} 
                   className="px-6 py-2 text-sm font-semibold bg-foreground text-background rounded-lg hover:opacity-90 transition-opacity flex items-center gap-2 shadow-sm disabled:opacity-50"
                 >

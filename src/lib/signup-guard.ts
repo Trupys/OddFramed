@@ -2,6 +2,7 @@ import "server-only";
 import { createHmac } from "node:crypto";
 import type { User } from "@supabase/supabase-js";
 import { createAdminClient, hasAdminClient } from "@/lib/supabase/admin";
+import { env } from "@/lib/env";
 
 /**
  * Limits free accounts per network.
@@ -15,7 +16,7 @@ import { createAdminClient, hasAdminClient } from "@/lib/supabase/admin";
  * Households and offices share an address, so the limit is deliberately not 1.
  */
 export function freeAccountsPerNetwork(): number {
-  const configured = Number(process.env.FREE_ACCOUNTS_PER_NETWORK);
+  const configured = Number(env("FREE_ACCOUNTS_PER_NETWORK"));
   return Number.isInteger(configured) && configured > 0 ? configured : 2;
 }
 const WINDOW_DAYS = 30;
@@ -33,7 +34,7 @@ export function clientIp(headers: Headers): string | null {
 }
 
 export async function recordSignup(user: User, headers: Headers): Promise<void> {
-  const secret = process.env.SIGNUP_IP_SECRET;
+  const secret = env("SIGNUP_IP_SECRET");
   if (!secret || !hasAdminClient()) return;
 
   // Only brand-new accounts are counted, not every later sign-in.
