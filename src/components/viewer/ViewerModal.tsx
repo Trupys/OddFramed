@@ -1,9 +1,10 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { motion, AnimatePresence } from "framer-motion";
-import { X, ChevronLeft, ChevronRight, ChevronDown, Trash2, Edit3, Check, Loader2, MapPin, Plus, Trash } from "lucide-react";
+import { X, ChevronLeft, ChevronRight, ChevronDown, Trash2, Edit3, Check, Loader2, MapPin, Plus } from "lucide-react";
 import { CollectionOption, ImageData } from "@/types";
 import { validatePhotoInput } from "@/lib/validations/photo";
 import { DEFAULT_COLLECTION_SLUG, slugify, titleFromSlug } from "@/lib/slug";
@@ -15,6 +16,8 @@ interface ViewerModalProps {
   isOpen: boolean;
   /** The user's collections, for the "move to collection" picker. */
   collections: CollectionOption[];
+  /** The user's camera bag (Settings), offered in the camera and lens menus. */
+  gear?: { cameras: string[]; lenses: string[] };
   onClose: () => void;
   onNext?: () => void;
   onPrev?: () => void;
@@ -43,24 +46,11 @@ function formatTakenDate(iso?: string): string {
   return new Date(iso).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
 }
 
-/** A saved list from localStorage (browser only), or the defaults. */
-function readSavedList(key: string, defaults: string[]): string[] {
-  if (typeof window === "undefined") return defaults;
-  try {
-    const saved = JSON.parse(localStorage.getItem(key) ?? "null");
-    return Array.isArray(saved) && saved.every((v) => typeof v === "string") ? saved : defaults;
-  } catch {
-    return defaults;
-  }
-}
-
 /** Adds the current value to a list of options if it isn't there yet. */
 function withCurrent(options: string[], current: string): string[] {
   return current && !options.includes(current) ? [current, ...options] : options;
 }
 
-const DEFAULT_CAMERAS = ["Sony A7 IV", "Canon EOS R5", "Nikon Z7 II", "Fujifilm X-T5", "Leica Q3", "iPhone 15 Pro"];
-const DEFAULT_LENSES = ["50mm f/1.4", "24-70mm f/2.8", "85mm f/1.8", "35mm f/1.4", "70-200mm f/2.8", "16-35mm f/2.8"];
 
 // Editor field styles: one height and type size for every input and menu.
 const FIELD_BOX =
@@ -140,7 +130,7 @@ function InlineAdd({
   );
 }
 
-export function ViewerModal({ image, isOpen, collections, onClose, onNext, onPrev }: ViewerModalProps) {
+export function ViewerModal({ image, isOpen, collections, gear, onClose, onNext, onPrev }: ViewerModalProps) {
   const router = useRouter();
   const [isDeleting, setIsDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
@@ -155,9 +145,12 @@ export function ViewerModal({ image, isOpen, collections, onClose, onNext, onPre
   const [isCreatingNewCollection, setIsCreatingNewCollection] = useState(false);
   const [newCollectionInput, setNewCollectionInput] = useState("");
 
-  // Cameras & Lenses Lists
-  const [camerasList, setCamerasList] = useState<string[]>(() => readSavedList("oddframed_cameras", DEFAULT_CAMERAS));
-  const [lensesList, setLensesList] = useState<string[]>(() => readSavedList("oddframed_lenses", DEFAULT_LENSES));
+  // Camera bag from Settings, plus anything typed here. Saving the photo adds
+  // a new camera or lens to the bag on the server.
+  const [typedCameras, setTypedCameras] = useState<string[]>([]);
+  const [typedLenses, setTypedLenses] = useState<string[]>([]);
+  const camerasList = Array.from(new Set([...(gear?.cameras ?? []), ...typedCameras]));
+  const lensesList = Array.from(new Set([...(gear?.lenses ?? []), ...typedLenses]));
   const [isAddingCamera, setIsAddingCamera] = useState(false);
   const [newCameraInput, setNewCameraInput] = useState("");
   const [isAddingLens, setIsAddingLens] = useState(false);
@@ -264,41 +257,21 @@ export function ViewerModal({ image, isOpen, collections, onClose, onNext, onPre
   };
 
   const handleSaveCamera = () => {
-    if (!newCameraInput.trim()) return;
-    const updated = Array.from(new Set([...camerasList, newCameraInput.trim()]));
-    setCamerasList(updated);
-    setFormData((prev) => ({ ...prev, camera: newCameraInput.trim() }));
-    localStorage.setItem("oddframed_cameras", JSON.stringify(updated));
+    const name = newCameraInput.replace(/\s+/g, " ").trim();
+    if (!name) return;
+    setTypedCameras((prev) => [...prev, name]);
+    setFormData((prev) => ({ ...prev, camera: name }));
     setNewCameraInput("");
     setIsAddingCamera(false);
   };
 
-  const handleDeleteCamera = (cameraToDelete: string) => {
-    const updated = camerasList.filter((c) => c !== cameraToDelete);
-    setCamerasList(updated);
-    localStorage.setItem("oddframed_cameras", JSON.stringify(updated));
-    if (formData.camera === cameraToDelete) {
-      setFormData((prev) => ({ ...prev, camera: "" }));
-    }
-  };
-
   const handleSaveLens = () => {
-    if (!newLensInput.trim()) return;
-    const updated = Array.from(new Set([...lensesList, newLensInput.trim()]));
-    setLensesList(updated);
-    setFormData((prev) => ({ ...prev, lens: newLensInput.trim() }));
-    localStorage.setItem("oddframed_lenses", JSON.stringify(updated));
+    const name = newLensInput.replace(/\s+/g, " ").trim();
+    if (!name) return;
+    setTypedLenses((prev) => [...prev, name]);
+    setFormData((prev) => ({ ...prev, lens: name }));
     setNewLensInput("");
     setIsAddingLens(false);
-  };
-
-  const handleDeleteLens = (lensToDelete: string) => {
-    const updated = lensesList.filter((l) => l !== lensToDelete);
-    setLensesList(updated);
-    localStorage.setItem("oddframed_lenses", JSON.stringify(updated));
-    if (formData.lens === lensToDelete) {
-      setFormData((prev) => ({ ...prev, lens: "" }));
-    }
   };
 
   const handleCreateAndSelectCollection = () => {
@@ -387,7 +360,7 @@ export function ViewerModal({ image, isOpen, collections, onClose, onNext, onPre
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
-          className="fixed inset-0 z-[60] flex flex-col wide:flex-row bg-white/95 backdrop-blur-md"
+          className="fixed inset-0 z-[60] flex flex-col wide:flex-row bg-card/95 backdrop-blur-md"
           role="dialog"
           aria-modal="true"
           aria-label={image.title || "Photo"}
@@ -398,21 +371,21 @@ export function ViewerModal({ image, isOpen, collections, onClose, onNext, onPre
             <button
               onClick={onClose}
               aria-label="Close"
-              className="p-2 text-black/40 hover:text-black transition-colors bg-white/50 rounded-full lg:bg-transparent"
+              className="p-2 text-foreground/40 hover:text-foreground transition-colors bg-card/50 rounded-full lg:bg-transparent"
             >
               <X size={24} strokeWidth={1.5} className="lg:w-8 lg:h-8" />
             </button>
           </div>
 
 
-          <div className={`relative w-full wide:w-[60%] ${isEditing ? "h-[28dvh]" : "h-[45dvh]"} wide:h-dvh shrink-0 flex flex-col items-center justify-center p-2 wide:p-6 lg:p-12 bg-black/5 transition-[height] duration-300`}>
+          <div className={`relative w-full wide:w-[60%] ${isEditing ? "h-[28dvh]" : "h-[45dvh]"} wide:h-dvh shrink-0 flex flex-col items-center justify-center p-2 wide:p-6 lg:p-12 bg-foreground/5 transition-[height] duration-300`}>
             
 
             <div className="absolute inset-y-0 left-1 lg:left-8 z-40 hidden wide:flex items-center">
               <button
                 onClick={(e) => { e.stopPropagation(); onPrev?.(); }}
                 aria-label="Previous photo"
-                className="p-2 lg:p-4 text-black/20 hover:text-black transition-colors"
+                className="p-2 lg:p-4 text-foreground/20 hover:text-foreground transition-colors"
               >
                 <ChevronLeft size={36} strokeWidth={1} />
               </button>
@@ -422,7 +395,7 @@ export function ViewerModal({ image, isOpen, collections, onClose, onNext, onPre
               <button
                 onClick={(e) => { e.stopPropagation(); onNext?.(); }}
                 aria-label="Next photo"
-                className="p-2 lg:p-4 text-black/20 hover:text-black transition-colors"
+                className="p-2 lg:p-4 text-foreground/20 hover:text-foreground transition-colors"
               >
                 <ChevronRight size={36} strokeWidth={1} />
               </button>
@@ -455,7 +428,7 @@ export function ViewerModal({ image, isOpen, collections, onClose, onNext, onPre
 
 
           <div 
-            className={`w-full wide:w-[40%] flex-1 min-h-0 wide:h-dvh overflow-y-auto overscroll-contain bg-white px-5 wide:px-8 lg:px-12 ${isEditing ? "pt-6 wide:pt-16 lg:pt-20" : "py-6 wide:pt-16 wide:pb-8 lg:pt-24 lg:pb-12"} flex flex-col border-t wide:border-t-0 wide:border-l border-border/10`}
+            className={`w-full wide:w-[40%] flex-1 min-h-0 wide:h-dvh overflow-y-auto overscroll-contain bg-card px-5 wide:px-8 lg:px-12 ${isEditing ? "pt-6 wide:pt-16 lg:pt-20" : "py-6 wide:pt-16 wide:pb-8 lg:pt-24 lg:pb-12"} flex flex-col border-t wide:border-t-0 wide:border-l border-border/10`}
             onClick={(e) => e.stopPropagation()}
           >
             {!isEditing ? (
@@ -463,7 +436,7 @@ export function ViewerModal({ image, isOpen, collections, onClose, onNext, onPre
               <div className="my-auto w-full max-w-sm mx-auto space-y-4 lg:space-y-6 flex flex-col items-center text-center">
                 <div className="w-full min-w-0">
                   <h2
-                    className="text-xl lg:text-3xl font-serif text-foreground leading-snug line-clamp-3 break-words [overflow-wrap:anywhere]"
+                    className="text-xl lg:text-3xl font-bold tracking-tight text-foreground leading-snug line-clamp-3 break-words [overflow-wrap:anywhere]"
                     title={image.title || "Untitled"}
                   >
                     {image.title || "Untitled"}
@@ -637,16 +610,13 @@ export function ViewerModal({ image, isOpen, collections, onClose, onNext, onPre
                   <div>
                     <div className="flex justify-between items-center gap-2 mb-1.5">
                       <label htmlFor="edit-camera" className={`${LABEL} mb-0`}>Camera</label>
-                      {formData.camera && camerasList.includes(formData.camera) && !isAddingCamera && (
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteCamera(formData.camera)}
-                          className="text-[10px] text-muted-foreground hover:text-destructive flex items-center gap-1 transition-colors"
-                          title="Remove this camera from your list"
-                        >
-                          <Trash size={10} /> Remove from list
-                        </button>
-                      )}
+                      <Link
+                        href="/settings#camera-bag"
+                        className="text-[10px] text-muted-foreground hover:text-foreground transition-colors"
+                        title="Add, rename or remove cameras in Settings"
+                      >
+                        Manage list
+                      </Link>
                     </div>
                     {!isAddingCamera ? (
                       <SelectBox
@@ -680,16 +650,13 @@ export function ViewerModal({ image, isOpen, collections, onClose, onNext, onPre
                   <div>
                     <div className="flex justify-between items-center gap-2 mb-1.5">
                       <label htmlFor="edit-lens" className={`${LABEL} mb-0`}>Lens</label>
-                      {formData.lens && lensesList.includes(formData.lens) && !isAddingLens && (
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteLens(formData.lens)}
-                          className="text-[10px] text-muted-foreground hover:text-destructive flex items-center gap-1 transition-colors"
-                          title="Remove this lens from your list"
-                        >
-                          <Trash size={10} /> Remove from list
-                        </button>
-                      )}
+                      <Link
+                        href="/settings#camera-bag"
+                        className="text-[10px] text-muted-foreground hover:text-foreground transition-colors"
+                        title="Add, rename or remove lenses in Settings"
+                      >
+                        Manage list
+                      </Link>
                     </div>
                     {!isAddingLens ? (
                       <SelectBox
@@ -795,7 +762,7 @@ export function ViewerModal({ image, isOpen, collections, onClose, onNext, onPre
                 </div>
 
                 {/* Stays in view while the form scrolls on small screens */}
-                <div className="sticky bottom-0 z-10 -mx-1 px-1 pt-3 pb-6 mt-3 bg-white flex gap-2">
+                <div className="sticky bottom-0 z-10 -mx-1 px-1 pt-3 pb-6 mt-3 bg-card flex gap-2">
                   <button
                     disabled={isSaving}
                     onClick={() => setIsEditing(false)}

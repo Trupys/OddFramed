@@ -6,6 +6,7 @@ import { X, MapPin, Check } from "lucide-react";
 import Map from 'react-map-gl/mapbox';
 import 'mapbox-gl/dist/mapbox-gl.css';
 import { useIsClient } from "@/lib/use-is-client";
+import { useIsDark } from '@/lib/use-theme';
 
 const hasValue = (n?: number): n is number => typeof n === "number" && Number.isFinite(n);
 
@@ -26,6 +27,7 @@ export function MapPickerModal({
 }: MapPickerModalProps) {
   const mounted = useIsClient();
   const [mapStyle, setMapStyle] = useState('mapbox://styles/mapbox/light-v11');
+  const isDark = useIsDark();
   const hasInitial = hasValue(initialLat) && hasValue(initialLng);
   const [viewState, setViewState] = useState({
     longitude: hasInitial ? initialLng! : 0,
@@ -104,7 +106,7 @@ export function MapPickerModal({
           <Map
             {...viewState}
             onMove={evt => setViewState(evt.viewState)}
-            mapStyle={mapStyle}
+            mapStyle={isDark && mapStyle.includes('light') ? 'mapbox://styles/mapbox/dark-v11' : mapStyle}
             mapboxAccessToken={process.env.NEXT_PUBLIC_MAPBOX_TOKEN}
             renderWorldCopies={false}
             projection="mercator"

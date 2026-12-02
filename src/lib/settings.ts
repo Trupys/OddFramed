@@ -1,0 +1,130 @@
+import "server-only";
+import { cache } from "react";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { createClient } from "@/lib/supabase/server";
+import { publicUrlFor } from "@/lib/r2";
+import {
+  DEFAULT_SETTINGS,
+  FONT_IDS,
+  MAX_CAMERAS,
+  MAX_LENSES,
+  THEMES,
+  cleanGearName,
+  uniqueGear,
+  type FontChoice,
+  type Theme,
+  type UserSettings,
+} from "@/lib/settings-shared";
+
+/** Row of public.user_settings (supabase/migrations/20261204000000_user_settings.sql). */
+export interface SettingsRow {
+  user_id: string;
+  display_name: string | null;
+  avatar_key: string | null;
+  theme: string;
+  font: string;
+  cameras: string[] | null;
+  lenses: string[] | null;
+  default_collection: string | null;
+  strip_location: boolean | null;
+}
+
+/** True when the settings table doesn't exist yet (migration not run). */
+export function isMissingSettingsTable(error: { code?: string; message?: string } | null): boolean {
+  return !!error && (error.code === "PGRST205" || error.code === "42P01" || /user_settings/.test(error.message ?? "") && /does not exist|schema cache/.test(error.message ?? ""));
+}
+
+let warnedMissingTable = false;
+
+function avatarUrl(key: string | null): string | null {
+  if (!key) return null;
+  try {
+    return publicUrlFor(key);
+  } catch {
+    return null; // storage not configured
+  }
+}
+
+export function toSettings(row: SettingsRow | null): UserSettings {
+  if (!row) return { ...DEFAULT_SETTINGS };
+  return {
+    displayName: row.display_name?.trim() || null,
+    avatarUrl: avatarUrl(row.avatar_key),
+    theme: (THEMES as readonly string[]).includes(row.theme) ? (row.theme as Theme) : DEFAULT_SETTINGS.theme,
+    font: (FONT_IDS as string[]).includes(row.font) ? (row.font as FontChoice) : DEFAULT_SETTINGS.font,
+    cameras: uniqueGear(row.cameras ?? [], MAX_CAMERAS),
+    lenses: uniqueGear(row.lenses ?? [], MAX_LENSES),
+    defaultCollection: row.default_collection || null,
+    stripLocation: row.strip_location ?? DEFAULT_SETTINGS.stripLocation,
+  };
+}
+
+/** The raw settings row (null if the user never saved settings). */
+export async function getSettingsRow(supabase: SupabaseClient, userId: string): Promise<SettingsRow | null> {
+  const { data, error } = await supabase.from("user_settings").select("*").eq("user_id", userId).maybeSingle();
+  if (error) {
+    if (isMissingSettingsTable(error)) {
+      if (!warnedMissingTable) {
+        console.error("Settings table is missing: run supabase/migrations/20261204000000_user_settings.sql. Using defaults.");
+        warnedMissingTable = true;
+      }
+      return null;
+    }
+    throw new Error(`Could not load settings: ${error.message}`);
+  }
+  return (data as SettingsRow | null) ?? null;
+}
+
+/** The signed-in user's settings, once per request. */
+export const getUserSettings = cache(async (userId: string): Promise<UserSettings> => {
+  const supabase = await createClient();
+  return toSettings(await getSettingsRow(supabase, userId));
+});
+
+/** Creates or updates the user's settings row with the given columns. */
+export async function saveSettings(supabase: SupabaseClient, userId: string, changes: Partial<Omit<SettingsRow, "user_id">>) {
+  const { data, error } = await supabase
+    .from("user_settings")
+    .upsert({ user_id: userId, ...changes, updated_at: new Date().toISOString() }, { onConflict: "user_id" })
+    .select()
+    .single();
+  if (error) {
+    if (isMissingSettingsTable(error)) throw new Error("Settings can't be saved yet: the database update for settings hasn't been run.");
+    throw new Error(`Could not save settings: ${error.message}`);
+  }
+  return data as SettingsRow;
+}
+
+/**
+ * Adds a camera and/or lens to the user's camera bag if they're new.
+ * Called after uploads and photo edits; never fails the upload itself.
+ */
+export async function addGear(supabase: SupabaseClient, userId: string, gear: { camera?: unknown; lens?: unknown }) {
+  const camera = cleanGearName(gear.camera);
+  const lens = cleanGearName(gear.lens);
+  if (!camera && !lens) return;
+  try {
+    const row = await getSettingsRow(supabase, userId);
+    const cameras = row?.cameras ?? [];
+    const lenses = row?.lenses ?? [];
+    const has = (list: string[], name: string) => list.some((x) => x.toLowerCase() === name.toLowerCase());
+    const newCamera = camera && !has(cameras, camera) && cameras.length < MAX_CAMERAS;
+    const newLens = lens && !has(lenses, lens) && lenses.length < MAX_LENSES;
+    if (!newCamera && !newLens) return;
+    await saveSettings(supabase, userId, {
+      ...(newCamera ? { cameras: [...cameras, camera] } : {}),
+      ...(newLens ? { lenses: [...lenses, lens] } : {}),
+    });
+  } catch (error) {
+    console.error("Could not update the camera bag:", error);
+  }
+}
+
+/** False until the settings migration has been run (Settings shows a notice). */
+export const settingsTableReady = cache(async (): Promise<boolean> => {
+  const supabase = await createClient();
+  const { error } = await supabase.from("user_settings").select("user_id", { count: "exact", head: true }).limit(1);
+  if (error && isMissingSettingsTable(error)) return false;
+  if (error) throw new Error(`Could not check settings: ${error.message}`);
+  return true;
+});

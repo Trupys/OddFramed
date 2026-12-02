@@ -15,7 +15,9 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 The look (fonts, colours, the grey card style, animations) is deliberate. The owner approved a responsive
 redesign on 2026-12-02 (square collection cards, sort controls moved out of the header into the pages,
 viewer that stacks image above details on narrow screens, header/footer heights from `--header-h` /
-`--footer-h` in `globals.css`). Anything beyond that still needs the owner's OK first.
+`--footer-h` in `globals.css`). Also approved: the sign-in screen with a site preview, the Settings page,
+the dark theme and the font choice, the header Upload button, the profile menu layout, the upload window's
+drop area, and the photo editor layout. Anything beyond that still needs the owner's OK first.
 
 - Do not change Tailwind classes, `src/app/globals.css`, fonts, colours, spacing, layout or animations without the owner's approval.
 - Every screen must work from 320px phones up to wide desktops, including the 800x480 e-paper size and landscape phones (the `wide:` variant in `globals.css`).
@@ -45,6 +47,9 @@ viewer that stacks image above details on narrow screens, header/footer heights 
 - Photo files live in Cloudflare R2 (`photos.oddframed.com`). Resized variants come from `src/lib/images.ts`.
 - The server only stores JPEG, PNG, WebP, AVIF and GIF. Every other format (HEIC, TIFF, RAW…) is converted to JPEG in the browser (`src/lib/photo-prepare.ts`); metadata is read before conversion (`src/lib/exif.ts`, `src/lib/photo-format.ts`). Test photos for these formats are made by `tests/fixtures/make-photo-formats.py`.
 - Server settings are read through `env()` in `src/lib/env.ts` (trims spaces and quotes pasted into Vercel).
+- User settings (display name, profile photo, theme, font, camera bag, default collection, location removal) live in `user_settings` (`supabase/migrations/20261204000000_user_settings.sql`), read via `src/lib/settings.ts`, saved via `/api/settings` and `/api/settings/avatar`. Profile photos live in R2 under `avatars/<user>/`. New cameras/lenses from uploads and edits are added with `addGear()`. Before that migration is run, settings show defaults and can't be saved.
+- Sign-in methods come from Supabase's public auth settings (`src/lib/auth-methods.ts`): every switched-on provider gets a button; the email link also needs `EMAIL_SIGN_IN=true`. New accounts from any method go through `/auth/callback`, so the free-accounts-per-network check applies to all.
+- Theme and font are applied on `<html>` (`data-theme`, `data-font`, class `dark`) in `app/layout.tsx`; use colour tokens (`bg-card`, `text-foreground`, …), never fixed white/black, so both themes work.
 - The photo grid is laid out in JavaScript columns (`Gallery.tsx`), not CSS multi-column: Safari mis-draws hover effects inside multi-column layouts.
 - Schema changes go in `supabase/migrations/` as SQL files.
 - Tests and CI never use the real database. They use `tests/mock-supabase.mjs` and `tests/fixtures/`.

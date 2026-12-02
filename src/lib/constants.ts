@@ -15,6 +15,8 @@ export const PHOTO_LIMITS: Record<string, number> = {
 
 /** Largest single file accepted, on any plan. */
 export const MAX_FILE_BYTES = 50 * 1024 * 1024;
+/** Largest photo the backup upload route (through Vercel, ~4.5 MB body limit) can take. */
+export const SERVER_UPLOAD_LIMIT = 4 * 1024 * 1024;
 
 /**
  * Image types the site accepts. Only formats every browser can display:

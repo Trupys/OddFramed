@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useMemo, useState, useRef, useEffect } from 'react';
+import { useCallback, useMemo, useState, useRef, useEffect, type CSSProperties } from 'react';
 import Map, { Marker, type MapRef, type ViewStateChangeEvent } from 'react-map-gl/mapbox';
 import type { Map as MapboxMap } from 'mapbox-gl';
 import 'mapbox-gl/dist/mapbox-gl.css';
@@ -10,13 +10,15 @@ import { ImageData } from '@/types';
 import useSupercluster from 'use-supercluster';
 import { useRouter } from 'next/navigation';
 import { imageUrl } from '@/lib/images';
+import { useIsDark } from '@/lib/use-theme';
+import { useIsClient } from '@/lib/use-is-client';
 
 const WORLD_BOUNDS: BBox = [-180, -85, 180, 85];
 
 type PinProperties = { cluster: false; image: ImageData };
 
-/** Hide labels, roads, POIs and regional borders; draw country borders in black. */
-function applyMapStyling(map: MapboxMap): boolean {
+/** Hide labels, roads, POIs and regional borders; draw country borders in black (white when dark). */
+function applyMapStyling(map: MapboxMap, dark: boolean): boolean {
   let layers;
   try {
     layers = map.getStyle()?.layers;
@@ -30,8 +32,8 @@ function applyMapStyling(map: MapboxMap): boolean {
     const isDistrict = l.id.includes('admin-1') || l.id.includes('admin-2') || l.id.includes('province');
     if (isClutter || isDistrict) map.setLayoutProperty(l.id, 'visibility', 'none');
     if (l.id.includes('admin-0') && l.type === 'line') {
-      map.setPaintProperty(l.id, 'line-color', '#000000');
-      map.setPaintProperty(l.id, 'line-opacity', 0.4);
+      map.setPaintProperty(l.id, 'line-color', dark ? '#ffffff' : '#000000');
+      map.setPaintProperty(l.id, 'line-opacity', dark ? 0.3 : 0.4);
       map.setPaintProperty(l.id, 'line-width', 0.6);
     }
   });
@@ -49,6 +51,12 @@ export const GlobeMap = ({ images }: { images: ImageData[] }) => {
   });
   const [bounds, setBounds] = useState<BBox>(WORLD_BOUNDS);
   const [isMobile, setIsMobile] = useState(false);
+  const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const isDark = useIsDark();
+  const darkRef = useRef(isDark);
+  // The map is created in the browser only, once the theme is known, so a dark
+  // theme never starts with the light map and swaps.
+  const isClient = useIsClient();
 
   useEffect(() => {
     const checkMobile = () => {
@@ -85,8 +93,15 @@ export const GlobeMap = ({ images }: { images: ImageData[] }) => {
   // frame is drawn), so the default labels never flash on screen.
   const styleOnce = useCallback((map: MapboxMap) => {
     if (styledRef.current) return;
-    styledRef.current = applyMapStyling(map);
+    styledRef.current = applyMapStyling(map, darkRef.current);
   }, []);
+
+  // A theme switch fully reloads the map style (styleDiffing off), and the
+  // custom look is applied again as soon as the new style is parsed.
+  useEffect(() => {
+    darkRef.current = isDark;
+    styledRef.current = false;
+  }, [isDark]);
 
   const updateBounds = useCallback((map: MapboxMap) => {
     const b = map.getBounds();
@@ -100,10 +115,11 @@ export const GlobeMap = ({ images }: { images: ImageData[] }) => {
 
   return (
     <div className="w-full h-(--stage-h) bg-background overflow-hidden">
-      <Map
+      {isClient && <Map
         {...viewState}
+        styleDiffing={false}
         onMove={handleMove}
-        mapStyle="mapbox://styles/mapbox/light-v11"
+        mapStyle={isDark ? "mapbox://styles/mapbox/dark-v11" : "mapbox://styles/mapbox/light-v11"}
         mapboxAccessToken={process.env.NEXT_PUBLIC_MAPBOX_TOKEN}
         renderWorldCopies={false}
         maxBounds={[-180, -85, 180, 85]}
@@ -137,9 +153,9 @@ export const GlobeMap = ({ images }: { images: ImageData[] }) => {
                 >
                   <div
                     style={{ width: '32px', height: '32px' }}
-                    className="relative flex items-center justify-center transition-all duration-300 ease-out z-10 group-hover:z-50 group-hover:scale-125 rounded-full bg-white border border-black shadow-md"
+                    className="relative flex items-center justify-center transition-all duration-300 ease-out z-10 group-hover:z-50 group-hover:scale-125 rounded-full bg-card border border-foreground shadow-md"
                   >
-                    <span className="text-xs font-black text-black">{props.point_count}</span>
+                    <span className="text-xs font-black text-foreground">{props.point_count}</span>
                   </div>
                 </div>
               </Marker>
@@ -149,15 +165,22 @@ export const GlobeMap = ({ images }: { images: ImageData[] }) => {
           const img = props.image;
           const href = `/collections/${encodeURIComponent(img.collectionSlug)}`;
           return (
-            <Marker key={img.id} longitude={lng} latitude={lat} anchor="center">
+            <Marker key={img.id} longitude={lng} latitude={lat} anchor="center" style={{ zIndex: hoveredId === img.id ? 10 : 1 }}>
               <div
                 className="cursor-pointer group flex flex-col items-center"
                 onClick={() => router.push(`${href}#${encodeURIComponent(img.id)}`)}
-                onMouseEnter={() => router.prefetch(href)}
+                onMouseEnter={() => {
+                  setHoveredId(img.id);
+                  router.prefetch(href);
+                }}
+                onMouseLeave={() => setHoveredId((id) => (id === img.id ? null : id))}
               >
+                {/* Grows by changing its real size (not a CSS zoom), so the
+                    photo is redrawn sharp at every step instead of a blurry
+                    enlargement that only sharpens when the animation ends. */}
                 <div
-                  style={{ width: `${pinDimension}px`, height: `${pinDimension}px` }}
-                  className="relative flex items-center justify-center transition-all duration-300 ease-out z-10 group-hover:z-50 group-hover:scale-[2.4] rounded-lg border-2 border-white shadow-md group-hover:shadow-2xl overflow-hidden bg-gray-100"
+                  style={{ "--pin": `${pinDimension}px` } as CSSProperties}
+                  className="relative flex items-center justify-center w-(--pin) h-(--pin) group-hover:w-[calc(var(--pin)*2.4)] group-hover:h-[calc(var(--pin)*2.4)] transition-[width,height,box-shadow] duration-300 ease-out rounded-lg border-2 border-white shadow-md group-hover:shadow-2xl overflow-hidden bg-muted"
                 >
                   <div className="relative w-full h-full">
                     {/* eslint-disable-next-line @next/next/no-img-element -- resized by Cloudflare, see lib/images.ts */}
@@ -173,7 +196,7 @@ export const GlobeMap = ({ images }: { images: ImageData[] }) => {
             </Marker>
           );
         })}
-      </Map>
+      </Map>}
     </div>
   );
 };

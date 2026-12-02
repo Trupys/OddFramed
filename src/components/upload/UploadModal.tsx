@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
-import { Upload, X, MapPin, Calendar, ChevronLeft, Plus, AlertCircle, Edit2, CheckCircle2, Loader2, Zap } from "lucide-react";
+import { Upload, X, MapPin, Calendar, ChevronLeft, Plus, AlertCircle, Edit2, CheckCircle2, Loader2, Zap, ImagePlus, ShieldCheck } from "lucide-react";
 import Map from 'react-map-gl/mapbox';
 import 'mapbox-gl/dist/mapbox-gl.css';
 import { DayPicker } from 'react-day-picker';
@@ -11,9 +11,11 @@ import 'react-day-picker/style.css';
 import { readPhotoMetadata, type PhotoMetadata } from '@/lib/exif';
 import { PHOTO_EXTENSIONS } from '@/lib/photo-format';
 import { preparePhoto, PhotoNotSupportedError, MAX_ORIGINAL_BYTES } from '@/lib/photo-prepare';
-import { formatBytes } from '@/lib/constants';
+import { formatBytes, SERVER_UPLOAD_LIMIT } from '@/lib/constants';
+import { removeLocation } from '@/lib/photo-format';
 import { PricingModal } from '@/components/pricing/PricingModal';
 import { useIsClient } from '@/lib/use-is-client';
+import { useIsDark } from '@/lib/use-theme';
 
 type UploadModalProps = {
   isOpen: boolean;
@@ -24,6 +26,8 @@ type UploadModalProps = {
   defaultCollection?: string;
   /** False until Stripe is set up (the pricing window then says "Coming soon"). */
   paymentsEnabled?: boolean;
+  /** Remove GPS from the uploaded files (Settings); the map location is still saved. */
+  stripLocation?: boolean;
 };
 
 // "image/*" lets phones offer their photo library (iPhones then hand over
@@ -79,7 +83,7 @@ function getEffectiveCoordinates(item: UploadItem): { lat: number; lng: number }
   return null;
 }
 
-export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, paymentsEnabled = false }: UploadModalProps) {
+export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, paymentsEnabled = false, stripLocation = true }: UploadModalProps) {
   const mounted = useIsClient();
   const [items, setItems] = useState<UploadItem[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -91,6 +95,7 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
   const [isCalendarOpen, setIsCalendarOpen] = useState(false);
   const [isUploadingGlobal, setIsUploadingGlobal] = useState(false);
   const [mapStyle, setMapStyle] = useState('mapbox://styles/mapbox/light-v11');
+  const isDark = useIsDark();
   const [isPricingModalOpen, setIsPricingModalOpen] = useState(false);
   /** Files still being read and converted (shown as "Preparing…" tiles). */
   const [preparing, setPreparing] = useState(0);
@@ -139,6 +144,12 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
         const prepared = await preparePhoto(file, bytes, meta.orientation);
         meta.width = prepared.width;
         meta.height = prepared.height;
+        if (stripLocation) {
+          // The location is saved with the photo for the map, but the file
+          // anyone can download no longer reveals it.
+          const cleaned = removeLocation(new Uint8Array(await prepared.file.arrayBuffer()));
+          prepared.file = new File([cleaned as BlobPart], prepared.file.name, { type: prepared.file.type });
+        }
 
         const url = URL.createObjectURL(prepared.file);
         objectUrlsRef.current.add(url);
@@ -212,7 +223,9 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
     }
   };
 
-  // Upload via Server API Fallback (Bypasses CORS completely)
+  // Backup route through our server, for when the browser can't reach photo
+  // storage directly. Vercel caps request bodies at ~4.5 MB, so it only takes
+  // photos up to SERVER_UPLOAD_LIMIT.
   const uploadViaServer = (item: UploadItem): Promise<boolean> => {
     return new Promise((resolve) => {
       const coords = getEffectiveCoordinates(item);
@@ -242,22 +255,22 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
           updateItem(item.id, 'progress', 100);
           updateItem(item.id, 'status', 'success');
           resolve(true);
-        } else {
-          try {
-            const res = JSON.parse(xhr.responseText);
-            updateItem(item.id, 'status', 'error');
-            updateItem(item.id, 'errorMessage', res.error || 'Server upload failed');
-          } catch {
-            updateItem(item.id, 'status', 'error');
-            updateItem(item.id, 'errorMessage', `Server HTTP ${xhr.status}`);
-          }
-          resolve(false);
+          return;
         }
+        let message = `Upload failed (error ${xhr.status}). Please try again.`;
+        if (xhr.status === 413) message = `This photo is too large for the backup upload (max ${formatBytes(SERVER_UPLOAD_LIMIT)}).`;
+        try {
+          const res = JSON.parse(xhr.responseText);
+          if (res.error) message = res.details || res.error;
+        } catch {
+          // not JSON (e.g. a proxy error page): keep the message above
+        }
+        fail(item, message);
+        resolve(false);
       };
 
       xhr.onerror = () => {
-        updateItem(item.id, 'status', 'error');
-        updateItem(item.id, 'errorMessage', 'Network connection failed');
+        fail(item, "Couldn't connect. Check your internet connection and try again.");
         resolve(false);
       };
 
@@ -265,13 +278,38 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
     });
   };
 
+  const fail = (item: UploadItem, message: string) => {
+    updateItem(item.id, 'status', 'error');
+    updateItem(item.id, 'errorMessage', message);
+  };
+
+  // The direct upload to photo storage didn't work. Small photos can still go
+  // through our server; for larger ones, find out why and say so.
+  const handleDirectFailure = async (item: UploadItem): Promise<boolean> => {
+    if (item.file.size <= SERVER_UPLOAD_LIMIT) return uploadViaServer(item);
+    let storage: string | undefined;
+    try {
+      storage = (await (await fetch('/api/upload/status')).json()).storage;
+    } catch {
+      // no answer: treat as a connection problem
+    }
+    fail(
+      item,
+      storage === 'unavailable'
+        ? "Photo storage isn't accepting uploads right now. Please try again later."
+        : "Couldn't reach photo storage. Check your connection (or turn off a blocker for this site) and try again.",
+    );
+    return false;
+  };
+
   const uploadSingleItem = (item: UploadItem): Promise<boolean> => {
     return new Promise((resolve) => {
       updateItem(item.id, 'status', 'uploading');
+      updateItem(item.id, 'errorMessage', undefined);
       updateItem(item.id, 'progress', 10);
       const coords = getEffectiveCoordinates(item);
 
-      // 1. Try Direct Presigned Upload
+      // 1. Ask our server for a one-time upload address (checks the plan's limits).
       fetch('/api/upload/presign', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -284,7 +322,7 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
         .then(async (res) => {
           if (!res.ok) {
             const errData = await res.json().catch(() => ({}));
-            const error = new Error(errData.details || errData.error || 'Upload could not be started');
+            const error = new Error(errData.details || errData.error || 'The upload could not be started. Please try again.');
             // 4xx means "not allowed" (limits, file type): retrying won't help.
             (error as Error & { final?: boolean }).final = res.status < 500;
             throw error;
@@ -292,7 +330,7 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
           return res.json();
         })
         .then(({ uploadUrl, r2Key, contentType }) => {
-          // 2. Direct PUT to R2
+          // 2. Send the file straight to photo storage.
           const xhr = new XMLHttpRequest();
           xhr.open('PUT', uploadUrl, true);
           xhr.setRequestHeader('Content-Type', contentType || item.file.type || 'image/jpeg');
@@ -308,7 +346,7 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
             if (xhr.status >= 200 && xhr.status < 300) {
               updateItem(item.id, 'progress', 95);
 
-              // 3. Commit Metadata
+              // 3. Save the photo's details.
               fetch('/api/upload/commit', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
@@ -326,38 +364,42 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
                 .then(async (commitRes) => {
                   if (!commitRes.ok) {
                     const commitErr = await commitRes.json().catch(() => ({}));
-                    throw new Error(commitErr.error || 'Database commit failed');
+                    throw new Error(commitErr.details || commitErr.error || "The photo was uploaded but couldn't be saved. Please try again.");
                   }
                   updateItem(item.id, 'progress', 100);
                   updateItem(item.id, 'status', 'success');
                   resolve(true);
                 })
                 .catch((commitErr) => {
-                  updateItem(item.id, 'status', 'error');
-                  updateItem(item.id, 'errorMessage', commitErr.message);
+                  fail(item, commitErr instanceof Error && commitErr.message ? commitErr.message : "The photo couldn't be saved. Please try again.");
                   resolve(false);
                 });
             } else {
-              console.warn(`Direct R2 upload returned ${xhr.status}. Falling back to server route...`);
-              uploadViaServer(item).then(resolve);
+              console.warn(`Direct upload to storage returned ${xhr.status}.`);
+              handleDirectFailure(item).then(resolve);
             }
           };
 
+          // Status 0: blocked (storage settings, a blocker extension) or offline.
           xhr.onerror = () => {
-            console.warn('Direct R2 browser upload CORS/Network error. Triggering server upload fallback...');
-            uploadViaServer(item).then(resolve);
+            console.warn('Direct upload to storage failed (network or CORS).');
+            handleDirectFailure(item).then(resolve);
           };
 
           xhr.send(item.file);
         })
         .catch((err) => {
           if (err.final) {
-            updateItem(item.id, 'status', 'error');
-            updateItem(item.id, 'errorMessage', err.message);
+            fail(item, err.message);
+            resolve(false);
+          } else if (err instanceof TypeError) {
+            // fetch() itself failed: offline.
+            fail(item, "Couldn't connect. Check your internet connection and try again.");
             resolve(false);
           } else {
-            console.warn('Presign error. Falling back to server upload route...', err);
-            uploadViaServer(item).then(resolve);
+            console.warn('Upload could not be started:', err);
+            fail(item, err.message || 'The upload could not be started. Please try again.');
+            resolve(false);
           }
         });
     });
@@ -507,22 +549,47 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
         <div className="overflow-y-auto flex flex-col bg-background relative min-h-[40vh]">
           {items.length === 0 && preparing === 0 ? (
             // Dropzone Empty State
-            <div 
-              className={`flex-1 flex flex-col items-center justify-center p-12 transition-colors cursor-pointer ${
-                isDragging ? 'bg-accent/5' : 'hover:bg-muted/30'
-              }`}
-              onClick={() => fileInputRef.current?.click()}
-              onDragOver={handleDragOver}
-              onDragLeave={handleDragLeave}
-              onDrop={handleDrop}
-            >
-              <div className="w-16 h-16 rounded-full bg-muted flex items-center justify-center mb-4 text-muted-foreground">
-                <Plus size={24} />
+            <div className="flex-1 flex p-4 sm:p-6">
+              <div
+                role="button"
+                tabIndex={0}
+                aria-label="Choose photos to upload"
+                className={`flex-1 flex flex-col items-center justify-center text-center gap-1 px-6 py-10 sm:py-14 [@media(max-height:560px)]:py-5 rounded-xl border-2 border-dashed transition-colors cursor-pointer outline-none focus-visible:border-foreground/50 ${
+                  isDragging ? 'border-foreground/60 bg-muted/50' : 'border-border hover:border-foreground/30 hover:bg-muted/20'
+                }`}
+                onClick={() => fileInputRef.current?.click()}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    fileInputRef.current?.click();
+                  }
+                }}
+                onDragOver={handleDragOver}
+                onDragLeave={handleDragLeave}
+                onDrop={handleDrop}
+              >
+                <div className="w-14 h-14 rounded-full bg-muted flex items-center justify-center mb-3 text-muted-foreground">
+                  <ImagePlus size={24} strokeWidth={1.75} />
+                </div>
+                <p className="text-lg font-semibold tracking-tight">{isDragging ? 'Drop to add them' : 'Drop photos here'}</p>
+                <p className="text-sm text-muted-foreground">or</p>
+                <span className="mt-2 inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-foreground text-background text-sm font-semibold shadow-sm">
+                  <Plus size={15} strokeWidth={2.5} aria-hidden /> Choose photos
+                </span>
+                <p className="mt-5 text-xs text-muted-foreground max-w-md leading-relaxed">
+                  <MapPin size={12} className="inline -mt-0.5 mr-1" aria-hidden />
+                  Location, date and camera details are read from each photo automatically.
+                </p>
+                <p className="mt-1.5 text-[11px] text-muted-foreground/80 max-w-md leading-relaxed">
+                  JPG · HEIC · PNG · WebP · AVIF · TIFF · RAW (DNG, CR3, NEF, ARW, RAF and more)
+                </p>
+                {stripLocation && (
+                  <p className="mt-1.5 text-[11px] text-muted-foreground/80 max-w-md leading-relaxed">
+                    <ShieldCheck size={12} className="inline -mt-0.5 mr-1" aria-hidden />
+                    The location is kept for your map but removed from the photo files.
+                  </p>
+                )}
               </div>
-              <p className="text-lg font-medium">Click or drag photos here</p>
-              <p className="text-xs text-muted-foreground/80 mt-1.5 max-w-md text-center">
-                JPG, HEIC, PNG, WebP, AVIF, TIFF and RAW files (DNG, CR3, NEF, ARW, RAF and more)
-              </p>
             </div>
           ) : selectedItem ? (
             // Minimal Configuration View
@@ -536,6 +603,12 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
               
               <div className="w-full md:w-1/2 flex flex-col gap-8 max-w-md">
                 <div className="space-y-6">
+                  {selectedItem.status === 'error' && selectedItem.errorMessage && (
+                    <div role="alert" className="flex gap-2 p-3 rounded-lg bg-destructive/10 border border-destructive/20 text-destructive text-xs font-medium">
+                      <AlertCircle size={14} className="shrink-0 mt-px" />
+                      <span>{selectedItem.errorMessage} Press Done, then Try again.</span>
+                    </div>
+                  )}
                   {/* Title */}
                   <div className="space-y-1">
                     <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Title</label>
@@ -625,7 +698,7 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
                     <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider flex items-center justify-between">
                       Location
                       {!selectedItem.location && <span className="text-destructive flex items-center gap-1"><AlertCircle size={12}/> Required</span>}
-                      {selectedItem.location && <span className="text-green-600 flex items-center gap-1"><CheckCircle2 size={12}/> Set</span>}
+                      {selectedItem.location && <span className="text-green-600 dark:text-green-400 flex items-center gap-1"><CheckCircle2 size={12}/> Set</span>}
                     </label>
                     
                     <input 
@@ -678,7 +751,7 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
                           updateItem(selectedItem.id, 'coordinates', { lat, lng });
                           updateItem(selectedItem.id, 'location', `${lat.toFixed(4)}, ${lng.toFixed(4)}`);
                         }}
-                        mapStyle={mapStyle}
+                        mapStyle={isDark && mapStyle.includes('light') ? 'mapbox://styles/mapbox/dark-v11' : mapStyle}
                         mapboxAccessToken={process.env.NEXT_PUBLIC_MAPBOX_TOKEN}
                         renderWorldCopies={false}
                         projection="mercator"
@@ -703,6 +776,11 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
           ) : (
             // Minimal Dense Gallery
             <div className="p-4 sm:p-6">
+              <p className="text-xs text-muted-foreground mb-3">
+                {isUploadingGlobal
+                  ? 'Uploading… you can keep this window open or wait for it to finish.'
+                  : 'Click a photo to change its title, collection, date or location.'}
+              </p>
               <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 gap-3 auto-rows-max">
                 {items.map(item => (
                   <div 
@@ -737,8 +815,8 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
                     {/* Error Overlay */}
                     {item.status === 'error' && (
                       <div className="absolute inset-0 bg-destructive/90 flex flex-col items-center justify-center p-2 z-20 text-white text-center" title={item.errorMessage || 'Upload failed'}>
-                        <AlertCircle size={18} className="mb-1" />
-                        <span className="text-[9px] font-medium line-clamp-2 px-1 mb-1">{item.errorMessage || 'Upload failed'}</span>
+                        <AlertCircle size={18} className="mb-1 shrink-0" />
+                        <span className="text-[10px] leading-tight font-medium line-clamp-3 px-1 mb-1">{item.errorMessage || 'Upload failed'}</span>
                         {(item.errorMessage?.includes('limit') || item.errorMessage?.includes('quota') || item.errorMessage?.includes('Quota')) && (
                           <button
                             onClick={(e) => { e.stopPropagation(); setIsPricingModalOpen(true); }}
@@ -794,9 +872,19 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
                 {!isUploadingGlobal && (
                   <div 
                     onClick={() => fileInputRef.current?.click()}
-                    className="aspect-square rounded-md border border-dashed border-border flex flex-col items-center justify-center text-muted-foreground hover:bg-muted/50 hover:text-foreground transition-colors cursor-pointer"
+                    role="button"
+                    tabIndex={0}
+                    aria-label="Add more photos"
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        fileInputRef.current?.click();
+                      }
+                    }}
+                    className="aspect-square rounded-md border border-dashed border-border flex flex-col items-center justify-center gap-1 text-muted-foreground hover:bg-muted/50 hover:text-foreground transition-colors cursor-pointer"
                   >
-                    <Plus size={24} />
+                    <Plus size={22} />
+                    <span className="text-[10px] font-medium">Add more</span>
                   </div>
                 )}
               </div>
@@ -834,7 +922,14 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
                     </>
                   ) : (
                     <>
-                      <Upload size={16} /> Upload All
+                      <Upload size={16} />
+                      {/* "Upload All" kept for screen readers and tests; the visible text counts the photos. */}
+                      <span className="sr-only">Upload All</span>
+                      <span aria-hidden>
+                        {items.some((i) => i.status === 'error') && items.every((i) => i.status !== 'pending')
+                          ? 'Try again'
+                          : `Upload ${items.filter((i) => i.status !== 'success').length} photo${items.filter((i) => i.status !== 'success').length === 1 ? '' : 's'}`}
+                      </span>
                     </>
                   )}
                 </button>

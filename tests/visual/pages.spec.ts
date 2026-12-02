@@ -23,7 +23,7 @@ async function waitForMap(page: Page) {
 
 test("logged out: home shows the sign-in card over the map", async ({ page }) => {
   await page.goto("/");
-  await expect(page.getByRole("button", { name: /Continue with Google/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: /with Google/ })).toBeVisible();
   await settle(page);
   await page.waitForTimeout(2500);
   await expect(page).toHaveScreenshot("home-logged-out.png", { mask: mapMask(page) });
@@ -41,6 +41,19 @@ test.describe("logged in", () => {
     await expect(page).toHaveScreenshot("home.png", { mask: mapMask(page) });
   });
 
+  test("settings", async ({ page }) => {
+    await page.goto("/settings");
+    await settle(page);
+    await expect(page).toHaveScreenshot("settings.png", { fullPage: true });
+  });
+
+  test("dark theme", async ({ page }) => {
+    expect((await page.request.patch("/api/settings", { data: { theme: "dark" } })).status()).toBe(200);
+    await page.goto("/collections/lisbon");
+    await settle(page);
+    await expect(page).toHaveScreenshot("gallery-lisbon-dark.png", { fullPage: true });
+  });
+
   test("profile menu: plan, storage and photo limits", async ({ page }) => {
     await page.goto("/collections/lisbon");
     await settle(page);
@@ -53,9 +66,8 @@ test.describe("logged in", () => {
   test("upload modal", async ({ page }) => {
     await page.goto("/collections/lisbon");
     await settle(page);
-    await page.getByRole("button", { name: /Test User/ }).click();
-    await page.getByRole("menuitem", { name: "Upload" }).click();
-    await expect(page.getByText("Click or drag photos here")).toBeVisible();
+    await page.getByRole("button", { name: "Upload photos" }).click();
+    await expect(page.getByText("Drop photos here")).toBeVisible();
     await page.waitForTimeout(400);
     await expect(page).toHaveScreenshot("upload-modal.png");
   });

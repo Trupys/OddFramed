@@ -8,8 +8,9 @@ import dynamic from "next/dynamic";
 import type { AccountSummary } from "@/types";
 import { cn } from "@/lib/utils";
 import { formatBytes, getStorageLimit, getPhotoLimit } from "@/lib/constants";
-import { OPEN_UPLOAD_EVENT } from "@/lib/ui-events";
-import { HardDrive, Upload, LogOut, Image as ImageIcon } from "lucide-react";
+import { OPEN_PRICING_EVENT, OPEN_UPLOAD_EVENT } from "@/lib/ui-events";
+import { useSystemThemeSync } from "@/lib/use-theme";
+import { HardDrive, Upload, LogOut, Image as ImageIcon, Settings, Zap, LayoutGrid } from "lucide-react";
 
 // Loaded on first open, so every page doesn't download the upload window's
 // date picker and map (or the pricing window) up front.
@@ -31,9 +32,13 @@ type HeaderProps = {
   collectionTitles: Record<string, string>;
   /** False until Stripe is set up: paid plans then show "Coming soon". */
   paymentsEnabled: boolean;
+  /** Title of the collection new uploads go to (Settings), if any. */
+  defaultCollection?: string | null;
+  /** Remove GPS from uploaded files (Settings). */
+  stripLocation?: boolean;
 };
 
-export function Header({ user, collectionTitles, paymentsEnabled }: HeaderProps) {
+export function Header({ user, collectionTitles, paymentsEnabled, defaultCollection = null, stripLocation = true }: HeaderProps) {
   const pathname = usePathname();
   const params = useParams();
   const router = useRouter();
@@ -71,12 +76,20 @@ export function Header({ user, collectionTitles, paymentsEnabled }: HeaderProps)
     };
   }, [isMenuOpen]);
 
-  // Pages (empty states) can ask the header to open the upload window.
+  // Pages (empty states, Settings) can ask the header to open the upload or plans window.
   useEffect(() => {
-    const open = () => setIsUploadModalOpen(true);
-    window.addEventListener(OPEN_UPLOAD_EVENT, open);
-    return () => window.removeEventListener(OPEN_UPLOAD_EVENT, open);
+    const openUpload = () => setIsUploadModalOpen(true);
+    const openPricing = () => setIsPricingModalOpen(true);
+    window.addEventListener(OPEN_UPLOAD_EVENT, openUpload);
+    window.addEventListener(OPEN_PRICING_EVENT, openPricing);
+    return () => {
+      window.removeEventListener(OPEN_UPLOAD_EVENT, openUpload);
+      window.removeEventListener(OPEN_PRICING_EVENT, openPricing);
+    };
   }, []);
+
+  // "System" theme: follow the device's light/dark switch while the site is open.
+  useSystemThemeSync();
 
   const handleSignOut = async () => {
     // Loaded on demand: the Supabase browser library is only needed here.
@@ -100,7 +113,8 @@ export function Header({ user, collectionTitles, paymentsEnabled }: HeaderProps)
 
   const storagePercent = Math.min(100, Math.round((userStats.storageUsed / storageLimit) * 100));
   const photoPercent = Math.min(100, Math.round((userStats.photoCount / photoLimit) * 100));
-  const title = currentCollection ? currentCollection.title : "OddFramed";
+  const isSettings = pathname === "/settings";
+  const title = currentCollection ? currentCollection.title : isSettings ? "Settings" : "OddFramed";
 
   return (
     <header
@@ -123,12 +137,15 @@ export function Header({ user, collectionTitles, paymentsEnabled }: HeaderProps)
                   className="transition-transform hover:scale-105 flex items-center gap-2.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-foreground/30 rounded-full group"
                 >
                   {user.image ? (
-                    <Image
+                    // A plain <img>: the picture is either Google's or the user's own (R2), both already small.
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
                       src={user.image}
                       alt=""
                       width={40}
                       height={40}
-                      className="h-9 w-9 sm:h-10 sm:w-10 shrink-0 rounded-full object-cover border-2 border-border shadow-sm"
+                      referrerPolicy="no-referrer"
+                      className="h-9 w-9 sm:h-10 sm:w-10 shrink-0 rounded-full object-cover border-2 border-border shadow-sm bg-muted"
                     />
                   ) : (
                     <div className="h-9 w-9 sm:h-10 sm:w-10 shrink-0 rounded-full bg-accent text-foreground flex items-center justify-center font-bold text-lg shadow-sm border-2 border-border">
@@ -149,27 +166,9 @@ export function Header({ user, collectionTitles, paymentsEnabled }: HeaderProps)
                     role="menu"
                     className="absolute top-full left-0 mt-3 w-[min(20rem,calc(100vw-2rem))] max-h-[calc(100dvh-var(--header-h)-1rem)] overflow-y-auto bg-card border border-border rounded-xl shadow-xl z-50 origin-top-left"
                   >
-                    <div className="p-4 border-b border-border bg-muted/30">
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="min-w-0">
-                          <p className="font-semibold text-foreground truncate">{user.name}</p>
-                          <p className="text-xs text-muted-foreground truncate mt-0.5">{user.email}</p>
-                        </div>
-                        <div className="flex flex-col items-end shrink-0">
-                          <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded bg-muted text-muted-foreground border border-border">
-                            {userStats.plan}
-                          </span>
-                          {userStats.plan !== 'ultra' && (
-                            <button
-                              role="menuitem"
-                              onClick={() => { setIsMenuOpen(false); setIsPricingModalOpen(true); }}
-                              className="text-[11px] font-semibold text-foreground underline hover:opacity-80 mt-1 transition-all"
-                            >
-                              Upgrade
-                            </button>
-                          )}
-                        </div>
-                      </div>
+                    <div className="p-4 border-b border-border bg-muted/30 min-w-0">
+                      <p className="font-semibold text-foreground truncate">{user.name}</p>
+                      <p className="text-xs text-muted-foreground truncate mt-0.5">{user.email}</p>
                     </div>
 
                     {/* Storage Size & Image Count Usage Bars */}
@@ -221,16 +220,33 @@ export function Header({ user, collectionTitles, paymentsEnabled }: HeaderProps)
                           />
                         </div>
                       </div>
+
+                      {/* The plan sits with the limits it sets, and the way to raise them. */}
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded bg-muted text-muted-foreground border border-border">
+                          {userStats.plan} plan
+                        </span>
+                        {userStats.plan !== 'ultra' && (
+                          <button
+                            role="menuitem"
+                            onClick={() => { setIsMenuOpen(false); setIsPricingModalOpen(true); }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full border border-border bg-card text-[11px] font-semibold text-foreground hover:border-foreground/50 transition-colors"
+                          >
+                            <Zap size={11} aria-hidden /> Upgrade
+                          </button>
+                        )}
+                      </div>
                     </div>
 
                     <div className="p-2 flex items-center justify-between gap-2">
-                      <button
+                      <Link
                         role="menuitem"
-                        onClick={() => { setIsMenuOpen(false); setIsUploadModalOpen(true); }}
+                        href="/settings"
+                        onClick={() => setIsMenuOpen(false)}
                         className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2 text-sm hover:bg-muted rounded-md transition-colors font-medium"
                       >
-                        <Upload size={14} /> Upload
-                      </button>
+                        <Settings size={14} /> Settings
+                      </Link>
                       <button
                         role="menuitem"
                         onClick={handleSignOut}
@@ -247,7 +263,8 @@ export function Header({ user, collectionTitles, paymentsEnabled }: HeaderProps)
                     isOpen={isUploadModalOpen}
                     onClose={() => setIsUploadModalOpen(false)}
                     onUploaded={() => router.refresh()}
-                    defaultCollection={currentCollection?.title}
+                    defaultCollection={currentCollection?.title ?? defaultCollection ?? undefined}
+                    stripLocation={stripLocation}
                     paymentsEnabled={paymentsEnabled}
                   />
                 )}
@@ -277,9 +294,10 @@ export function Header({ user, collectionTitles, paymentsEnabled }: HeaderProps)
 
           {/* Title. Phones: fills the space between the side items. From sm up:
               exactly centered, never wider than the room the side items leave. */}
-          <div className="min-w-0 flex-1 text-center z-20 sm:flex-none sm:absolute sm:left-1/2 sm:-translate-x-1/2 sm:max-w-[calc(100%-13rem)] md:max-w-[calc(100%-28rem)] xl:max-w-[calc(100%-36rem)]">
+          <div className="min-w-0 flex-1 text-center z-20 sm:flex-none sm:absolute sm:left-1/2 sm:-translate-x-1/2 sm:max-w-[calc(100%-26rem)] md:max-w-[calc(100%-30rem)] xl:max-w-[calc(100%-36rem)]">
             <Link
               href={currentCollection ? "/collections" : "/"}
+              aria-label={currentCollection ? `${title}, back to all collections` : isSettings ? "Settings, back to the map" : "OddFramed home"}
               title={title}
               className="block transition-opacity hover:opacity-80"
             >
@@ -289,19 +307,33 @@ export function Header({ user, collectionTitles, paymentsEnabled }: HeaderProps)
             </Link>
           </div>
 
-          <nav className="flex-none sm:flex-1 sm:min-w-0 flex justify-end items-center text-xs md:text-sm font-medium tracking-widest text-muted-foreground z-10">
+          <nav className="flex-none sm:flex-1 sm:min-w-0 flex justify-end items-center gap-0.5 sm:gap-1 md:gap-2 text-xs md:text-sm font-medium tracking-widest text-muted-foreground z-10">
             {/* Signed out on phones: balances the logo so the title stays centered. */}
             {!user && <span className="block w-9 sm:hidden" aria-hidden />}
+            {/* Upload and Collections share one look: same lettering and height,
+                a softly squared highlight on hover. Phones show icons only. */}
+            {user && (
+              <button
+                onClick={() => setIsUploadModalOpen(true)}
+                aria-label="Upload photos"
+                className="inline-flex items-center gap-1.5 h-9 px-2 sm:px-3 rounded-md text-foreground hover:bg-muted/70 transition-colors shrink-0"
+              >
+                <Upload size={17} strokeWidth={2} className="sm:-mt-px" aria-hidden />
+                <span className="hidden sm:inline">Upload</span>
+              </button>
+            )}
             {user && (
               <Link
                 href="/collections"
                 prefetch={true}
+                aria-label="Collections"
                 className={cn(
-                  "transition-colors hover:text-foreground py-2",
+                  "inline-flex items-center h-9 px-2 sm:px-3 rounded-md transition-colors hover:text-foreground hover:bg-muted/70 shrink-0",
                   pathname === "/collections" && "text-foreground"
                 )}
               >
-                Collections
+                <LayoutGrid size={18} strokeWidth={1.75} className="sm:hidden" aria-hidden />
+                <span className="hidden sm:inline">Collections</span>
               </Link>
             )}
           </nav>

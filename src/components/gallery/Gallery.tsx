@@ -37,7 +37,16 @@ function toColumns(images: ImageData[], count: number) {
   return columns.map((col) => col.items);
 }
 
-export function Gallery({ images, collections }: { images: ImageData[]; collections: CollectionOption[] }) {
+export function Gallery({
+  images,
+  collections,
+  gear,
+}: {
+  images: ImageData[];
+  collections: CollectionOption[];
+  /** Camera bag from Settings, for the photo editor. */
+  gear?: { cameras: string[]; lenses: string[] };
+}) {
   const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
   // null while rendering on the server (screen width unknown).
   const columns = useSyncExternalStore(subscribeToWidth, columnCount, () => null);
@@ -122,6 +131,7 @@ export function Gallery({ images, collections }: { images: ImageData[]; collecti
         image={current}
         isOpen={current !== null}
         collections={collections}
+        gear={gear}
         onClose={closeModal}
         onNext={nextImage}
         onPrev={prevImage}

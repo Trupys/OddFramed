@@ -21,6 +21,7 @@ interface SingleCollectionClientProps {
   initialImages: ImageData[];
   sort: PhotoSort;
   collections: CollectionOption[];
+  gear?: { cameras: string[]; lenses: string[] };
 }
 
 /** When the photo was taken, falling back to when it was uploaded. */
@@ -28,7 +29,7 @@ function photoTime(image: ImageData): number {
   return Date.parse(image.takenAt || image.createdAt) || 0;
 }
 
-export function SingleCollectionClient({ initialImages, sort: initialSort, collections }: SingleCollectionClientProps) {
+export function SingleCollectionClient({ initialImages, sort: initialSort, collections, gear }: SingleCollectionClientProps) {
   const pathname = usePathname();
   // Sorting happens right here in the browser (instantly); the address bar is
   // updated too, so a reload or a shared link keeps the same order.
@@ -88,7 +89,7 @@ export function SingleCollectionClient({ initialImages, sort: initialSort, colle
           />
         </div>
       )}
-      <Gallery images={sortedImages} collections={collections} />
+      <Gallery images={sortedImages} collections={collections} gear={gear} />
     </div>
   );
 }

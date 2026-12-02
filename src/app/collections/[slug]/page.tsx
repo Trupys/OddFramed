@@ -1,6 +1,7 @@
 import { notFound, redirect } from "next/navigation";
 import { getGalleryData, toCollectionOptions } from "@/lib/gallery-provider";
 import { getSessionUser } from "@/lib/supabase/server";
+import { getUserSettings } from "@/lib/settings";
 import { SingleCollectionClient, type PhotoSort } from "@/components/collections/SingleCollectionClient";
 
 interface CollectionPageProps {
@@ -34,7 +35,7 @@ export default async function CollectionDetailPage({ params, searchParams }: Col
   const user = await getSessionUser();
   if (!user) redirect("/");
 
-  const { collections } = await getGalleryData(user.id);
+  const [{ collections }, settings] = await Promise.all([getGalleryData(user.id), getUserSettings(user.id)]);
   const collection = collections.find((c) => c.slug === slug);
 
   if (!collection) {
@@ -51,6 +52,7 @@ export default async function CollectionDetailPage({ params, searchParams }: Col
           initialImages={collection.images}
           sort={sortBy}
           collections={toCollectionOptions(collections)}
+          gear={{ cameras: settings.cameras, lenses: settings.lenses }}
         />
       </div>
     </div>

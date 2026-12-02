@@ -12,6 +12,7 @@ import {
 import { checkQuota, describeInsertError, insertPhoto } from '@/lib/photos';
 import { validatePhotoInput } from '@/lib/validations/photo';
 import { MAX_FILE_BYTES } from '@/lib/constants';
+import { addGear } from '@/lib/settings';
 
 /**
  * Step 2 of a direct upload: records the photo after the browser has PUT the
@@ -100,6 +101,8 @@ export async function POST(req: NextRequest) {
       return jsonError(described.status, described.error);
     }
 
+    // New camera or lens? Add it to the user's camera bag.
+    await addGear(supabase, user.id, { camera: validation.data.camera, lens: validation.data.lens });
     return NextResponse.json({ success: true, photo });
   } catch (err) {
     // Unexpected failure (e.g. R2 unreachable). The pending file is left for

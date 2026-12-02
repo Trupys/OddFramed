@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { errorMessage, getRequestUser, jsonError, readJson } from '@/lib/api';
 import { deleteR2Object, isOwnKey } from '@/lib/r2';
 import { validatePhotoInput } from '@/lib/validations/photo';
+import { addGear } from '@/lib/settings';
 import { slugify } from '@/lib/slug';
 
 type Context = { params: Promise<{ id: string }> };
@@ -95,6 +96,7 @@ export async function PATCH(req: NextRequest, context: Context) {
     }
     if (!photo) return jsonError(404, 'Photo not found');
 
+    await addGear(supabase, user.id, { camera, lens });
     return NextResponse.json({ success: true, photo });
   } catch (err) {
     console.error('Update photo route error:', err);

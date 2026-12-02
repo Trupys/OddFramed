@@ -47,12 +47,24 @@ function reset() {
     collections: fixtures.collections.map((c) => ({ user_id: OWNER_ID, ...c })),
     photos,
     signup_ips: [],
+    magic_links: [],
+    // Like the settings migration: existing users start with the cameras and
+    // lenses of their photos.
+    user_settings: users.map((u) => {
+      const mine = photos.filter((p) => p.user_id === u.id);
+      const distinct = (field) => [...new Set(mine.map((p) => p[field]).filter(Boolean))].sort();
+      return {
+        user_id: u.id, display_name: null, avatar_key: null, theme: "light", font: "signature",
+        cameras: distinct("camera"), lenses: distinct("lens"), default_collection: null, strip_location: true,
+        updated_at: u.created_at,
+      };
+    }),
   };
   objects = new Map();
 }
 reset();
 
-const UNIQUE = { collections: [["user_id", "slug"]], photos: [["r2_key"]], users: [["id"]], signup_ips: [["user_id"]] };
+const UNIQUE = { collections: [["user_id", "slug"]], photos: [["r2_key"]], users: [["id"]], signup_ips: [["user_id"]], user_settings: [["user_id"]] };
 
 // ---------------------------------------------------------------- helpers
 function cors(req, res) {
@@ -217,6 +229,18 @@ async function handleSupabase(req, res) {
   }
   if (p === "/auth/v1/logout") return send(res, 204);
 
+  // Sign-in methods switched on (the sign-in screen shows a button for each).
+  if (p === "/auth/v1/settings") {
+    return send(res, 200, { external: { google: true, apple: true, github: true, email: true, phone: false }, disable_signup: false, mailer_autoconfirm: false });
+  }
+  // "Email me a link": remember who asked, so tests can check it.
+  if (p === "/auth/v1/otp" && req.method === "POST") {
+    const body = JSON.parse((await readBody(req)).toString() || "{}");
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(body.email ?? "")) return send(res, 400, { code: 400, error_code: "validation_failed", msg: "invalid email" });
+    db.magic_links.push({ email: body.email, redirect_to: url.searchParams.get("redirect_to") });
+    return send(res, 200, {});
+  }
+
   // Google sign-in finishing: "newuser-<n>" codes create a brand-new account
   // (like the on_auth_user_created trigger), any other code is rejected.
   if (p === "/auth/v1/token" && url.searchParams.get("grant_type") === "pkce") {
@@ -283,6 +307,14 @@ async function handleSupabase(req, res) {
       const row = { id: randomUUID(), created_at: new Date().toISOString(), ...input };
       const clash = violatesUnique(table, row);
       if (clash && prefer.includes("resolution=ignore-duplicates")) continue;
+      if (clash && prefer.includes("resolution=merge-duplicates")) {
+        // Upsert: update the existing row with the columns sent.
+        const cols = UNIQUE[table].find((c) => c.join(", ") === clash);
+        const existing = db[table].find((r) => cols.every((c) => r[c] === row[c]));
+        Object.assign(existing, input);
+        inserted.push(existing);
+        continue;
+      }
       if (clash) return send(res, 409, { code: "23505", message: `duplicate key value violates unique constraint (${clash})`, details: null, hint: null });
       db[table].push(row);
       if (table === "photos") adjustStorage(row.user_id, Number(row.file_size) || 0);

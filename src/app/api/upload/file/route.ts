@@ -4,12 +4,13 @@ import { allowedMimeType, deleteR2Object, newObjectKey, publicUrlFor, putObject 
 import { checkQuota, describeInsertError, insertPhoto } from '@/lib/photos';
 import { validatePhotoInput } from '@/lib/validations/photo';
 import { MAX_FILE_BYTES, formatBytes } from '@/lib/constants';
+import { addGear } from '@/lib/settings';
 
 /**
  * Fallback upload through the server, used when the browser can't PUT
  * directly to R2 (e.g. the bucket's CORS settings don't allow this site).
- * Note: Vercel limits request bodies to about 4.5 MB, so large photos need the
- * direct upload path.
+ * Vercel limits request bodies to about 4.5 MB, so the browser only uses this
+ * for photos up to SERVER_UPLOAD_LIMIT (src/lib/constants.ts).
  */
 export async function POST(req: NextRequest) {
   const { supabase, user } = await getRequestUser();
@@ -74,6 +75,7 @@ export async function POST(req: NextRequest) {
       return jsonError(described.status, described.error);
     }
 
+    await addGear(supabase, user.id, { camera: validation.data.camera, lens: validation.data.lens });
     return NextResponse.json({ success: true, photo });
   } catch (err) {
     console.error('Server-side R2 upload error:', err);

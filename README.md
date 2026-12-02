@@ -44,6 +44,7 @@ Moving the project to a folder outside iCloud (e.g. `~/Projects`) avoids it enti
 - Pages are rendered per request, so new uploads appear immediately.
 - Plan limits (photos and storage) are checked by the app and enforced again by the database.
 - `src/lib/images.ts` requests smaller versions of photos through Cloudflare Image Transformations, once `NEXT_PUBLIC_IMAGE_RESIZE_HOST` is set.
+- Settings (`/settings`): profile photo and display name, light/dark/system theme, site font, camera bag (cameras and lenses offered in the photo editor, filled automatically from uploads), default collection for uploads, and removing the GPS location from uploaded files (on by default; the map location is still saved).
 - Photo formats: JPEG, PNG, WebP, AVIF and GIF are uploaded as they are. HEIC/HEIF, TIFF, JPEG XL, BMP and camera RAW files (DNG, CR2, CR3, NEF, ARW, RAF, ORF, RW2, PEF and more) are converted to a high-quality JPEG in the browser first (`src/lib/photo-prepare.ts`): RAW files use the camera's own embedded preview. Location, date and camera data are read from EXIF, Canon CR3 blocks or XMP (`src/lib/exif.ts`, `src/lib/photo-format.ts`). The original RAW/HEIC file is not stored.
 
 ## Database
@@ -82,7 +83,7 @@ Vercel builds from `main`. Set the variables from `.env.example` in the Vercel p
 Things that live outside the code. Do them in this order.
 
 **Supabase**
-1. SQL Editor → run each file in `supabase/migrations/` that hasn't been run yet, oldest first. `20261202…_security_and_quotas.sql` closes serious security holes, so it is required.
+1. SQL Editor → run each file in `supabase/migrations/` that hasn't been run yet, oldest first. `20261202…_security_and_quotas.sql` closes serious security holes, so it is required. `20261204…_user_settings.sql` is needed for the Settings page (until then settings show defaults and can't be saved).
 2. Authentication → URL Configuration → add `https://www.oddframed.com/auth/callback` (and `http://localhost:3000/auth/callback` for development) to the redirect URLs.
 3. Project Settings → API → copy the `service_role` key into `SUPABASE_SERVICE_ROLE_KEY` on Vercel. It is secret: never put it in `NEXT_PUBLIC_…` variables.
 
@@ -99,5 +100,9 @@ Things that live outside the code. Do them in this order.
 3. Settings → Billing → Customer portal → enable switching between the Pro and Ultra prices and cancelling. Subscribers change or cancel their plan there.
 4. Developers → Webhooks → add `https://www.oddframed.com/api/stripe/webhook` with the events `checkout.session.completed`, `customer.subscription.updated` and `customer.subscription.deleted`, and copy its signing secret into `STRIPE_WEBHOOK_SECRET`.
 5. Test everything in Stripe test mode first: upgrade, switch Pro ↔ Ultra, cancel, then check the plan in the profile menu.
+
+**More ways to sign in** (the sign-in screen shows each one by itself once it's on):
+1. Supabase → Authentication → Sign In / Providers → switch on Apple, GitHub, Microsoft (Azure), Facebook, Discord, X or LinkedIn and paste the keys from that company's developer site. Their callback URL is shown on the same Supabase page.
+2. "Email me a link": Supabase → Authentication → Emails → SMTP settings → connect a mail service (e.g. Resend, free for small volumes), then set `EMAIL_SIGN_IN=true` on Vercel. Supabase's own mailer only delivers to your project's team, so don't turn it on before that.
 
 **Free accounts per network**: set `SIGNUP_IP_SECRET` to a long random string. Only a keyed hash of each sign-up address is stored, and it is deleted after 90 days. Mention this in your privacy policy.

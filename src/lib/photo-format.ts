@@ -468,3 +468,132 @@ export function xmpTags(xmp: string): CameraTags {
     LensModel: xmpValue(xmp, ["exifEX:LensModel", "aux:Lens"]),
   };
 }
+
+// ---------------------------------------------------------------------------
+// Removing the location from a file (Settings -> "Remove location from files")
+// ---------------------------------------------------------------------------
+
+/** Empties the GPS block of the TIFF/EXIF structure starting at `base`. Returns true if there was one. */
+function clearGpsIfd(b: Uint8Array, base: number): boolean {
+  const head = ascii(b, base, 4);
+  if (head !== "II*\0" && head !== "MM\0*") return false;
+  const little = head === "II*\0";
+  const ifd0 = base + readU32(b, base + 4, little);
+  if (ifd0 + 2 > b.length) return false;
+  const count = readU16(b, ifd0, little);
+  for (let i = 0; i < count; i++) {
+    const e = ifd0 + 2 + i * 12;
+    if (e + 12 > b.length) return false;
+    if (readU16(b, e, little) !== 0x8825) continue;
+    const gps = base + readU32(b, e + 8, little);
+    if (gps + 2 > b.length) return false;
+    const n = readU16(b, gps, little);
+    if (n === 0) return false;
+    for (let k = 0; k < n; k++) {
+      const g = gps + 2 + k * 12;
+      if (g + 12 > b.length) break;
+      const size = (TYPE_SIZES[readU16(b, g + 2, little)] ?? 1) * readU32(b, g + 4, little);
+      if (size > 4) {
+        const at = base + readU32(b, g + 8, little);
+        if (at + size <= b.length && size < 4096) b.fill(0, at, at + size); // the coordinate values themselves
+      }
+      b.fill(0, g, g + 12);
+    }
+    b.fill(0, gps, gps + 2); // no entries left (the following "next IFD" link is now 0 too)
+    return true;
+  }
+  return false;
+}
+
+/** Overwrites XMP location values (exif:GPS…, drone GPS) with spaces, keeping the file's layout. */
+function blankXmpGps(b: Uint8Array): boolean {
+  let changed = false;
+  for (let start = indexOfText(b, "<x:xmpmeta"); start >= 0; start = indexOfText(b, "<x:xmpmeta", start + 10)) {
+    const end = indexOfText(b, "</x:xmpmeta>", start);
+    if (end < 0) break;
+    // latin1 keeps one character per byte, so match positions are byte offsets.
+    let text = "";
+    for (let i = start; i < end; i += 8192) text += String.fromCharCode(...b.subarray(i, Math.min(end, i + 8192)));
+    const patterns = [
+      /(?:exif|exifEX|drone-dji):G[Pp][Ss][A-Za-z]*\s*=\s*"([^"]*)"/g,
+      /<(?:exif|exifEX|drone-dji):G[Pp][Ss][A-Za-z]*>([^<]*)</g,
+    ];
+    for (const pattern of patterns) {
+      for (const m of text.matchAll(pattern)) {
+        if (!m[1]) continue;
+        const at = start + (m.index ?? 0) + m[0].length - m[1].length - 1;
+        b.fill(0x20, at, at + m[1].length);
+        changed = true;
+      }
+    }
+  }
+  return changed;
+}
+
+const CRC_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    table[n] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32(b: Uint8Array): number {
+  let c = 0xffffffff;
+  for (let i = 0; i < b.length; i++) c = CRC_TABLE[(c ^ b[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function* pngChunks(b: Uint8Array) {
+  let o = 8;
+  while (o + 12 <= b.length) {
+    const length = readU32(b, o, false);
+    if (o + 12 + length > b.length) return;
+    yield { type: ascii(b, o + 4, 4), at: o, data: o + 8, length };
+    o += 12 + length;
+  }
+}
+
+/**
+ * A copy of the file with its GPS location removed (EXIF GPS block and XMP
+ * location values), or the same bytes if it had none. Nothing else changes:
+ * camera data, date and orientation stay, and the image isn't re-encoded.
+ */
+export function removeLocation(input: Uint8Array): Uint8Array {
+  const b = input.slice();
+  const kind = sniffPhoto(b);
+  let changed = false;
+
+  // EXIF blocks marked "Exif\0\0" (JPEG, HEIC/AVIF, some WebP).
+  for (let i = indexOfText(b, "Exif\0\0"); i >= 0; i = indexOfText(b, "Exif\0\0", i + 6)) {
+    if (clearGpsIfd(b, i + 6)) changed = true;
+  }
+  // Bare TIFF blocks: PNG "eXIf" chunk, WebP "EXIF" chunk.
+  if (kind === "png") {
+    for (const chunk of pngChunks(b)) if (chunk.type === "eXIf" && clearGpsIfd(b, chunk.data)) changed = true;
+  }
+  if (kind === "webp") {
+    let o = 12;
+    while (o + 8 <= b.length) {
+      const size = readU32(b, o + 4, true);
+      if (ascii(b, o, 4) === "EXIF" && clearGpsIfd(b, o + 8)) changed = true;
+      o += 8 + size + (size % 2);
+    }
+  }
+  if (blankXmpGps(b)) changed = true;
+
+  // PNG chunks carry checksums: recompute the ones that changed.
+  if (changed && kind === "png") {
+    for (const chunk of pngChunks(b)) {
+      const crc = crc32(b.subarray(chunk.at + 4, chunk.data + chunk.length));
+      const at = chunk.data + chunk.length;
+      b[at] = crc >>> 24;
+      b[at + 1] = (crc >>> 16) & 0xff;
+      b[at + 2] = (crc >>> 8) & 0xff;
+      b[at + 3] = crc & 0xff;
+    }
+  }
+  return changed ? b : input;
+}

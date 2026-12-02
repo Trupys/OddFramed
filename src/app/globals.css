@@ -13,7 +13,7 @@
 }
 
 @theme {
-  --font-sans: var(--font-sans);
+  --font-sans: var(--app-font);
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-muted: var(--muted);
@@ -43,21 +43,40 @@
   --stage-h: calc(100dvh - var(--header-h) - var(--footer-h));
 }
 
+/* Dark theme (Settings -> Appearance): the same calm greys, inverted. */
 .dark {
-  --background: #fff;
-  --foreground: #000;
-  --card: #1e1e1e;
-  --card-foreground: #f8f9fa;
-  --muted: #2d2d2d;
-  --muted-foreground: #000;
-  --border: #333333;
-  --accent: #495057;
+  --background: #121314;
+  --foreground: #ececec;
+  --card: #1b1c1e;
+  --card-foreground: #ececec;
+  --muted: #26282b;
+  --muted-foreground: #9ba1a7;
+  --border: #303236;
+  --accent: #5d6268;
+  --destructive: #ef4444;
+  --destructive-foreground: #ffffff;
+  color-scheme: dark;
+}
+
+/* Site font (Settings -> Appearance). The font files come from next/font in
+   app/layout.tsx; only the chosen one is downloaded. */
+:root {
+  --app-font: var(--font-chelsea);
+}
+:root[data-font="clean"] {
+  --app-font: var(--font-inter);
+}
+:root[data-font="editorial"] {
+  --app-font: var(--font-fraunces);
+}
+:root[data-font="typewriter"] {
+  --app-font: var(--font-plex-mono);
 }
 
 html, body {
   background-color: var(--background);
   color: var(--foreground);
-  font-family: var(--font-sans), sans-serif;
+  font-family: var(--app-font), sans-serif;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   overflow-x: hidden;
@@ -90,3 +109,13 @@ html, body {
   perspective: 1000px;
 }
 
+
+/* Sign-in preview: a slow, small float (off for people who prefer less motion). */
+@keyframes float-gentle {
+  0%, 100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-6px);
+  }
+}
