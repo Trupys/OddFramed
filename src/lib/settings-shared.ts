@@ -23,6 +23,15 @@ export const MAP_CARD_FIELDS = [
 export type MapCardField = (typeof MAP_CARD_FIELDS)[number]["id"];
 export const MAP_CARD_IDS = MAP_CARD_FIELDS.map((f) => f.id) as MapCardField[];
 
+/** How big photos appear on the map (Settings -> Map), as a factor of the usual size. */
+export const MAP_PIN_SIZES = [
+  { id: "small", label: "Small", scale: 0.75 },
+  { id: "medium", label: "Medium", scale: 1 },
+  { id: "large", label: "Large", scale: 1.35 },
+] as const;
+export type MapPinSize = (typeof MAP_PIN_SIZES)[number]["id"];
+export const MAP_PIN_SIZE_IDS = MAP_PIN_SIZES.map((s) => s.id) as MapPinSize[];
+
 /** The known fields in a list, once each and in the order above (null if it isn't a list). */
 export function cleanCardFields(value: unknown): MapCardField[] | null {
   return Array.isArray(value) ? MAP_CARD_IDS.filter((id) => value.includes(id)) : null;
@@ -42,6 +51,8 @@ export interface UserSettings {
   stripLocation: boolean;
   /** What the photo card on the map shows. */
   mapCard: MapCardField[];
+  /** How big photos appear on the map. */
+  mapPinSize: MapPinSize;
 }
 
 export const DEFAULT_SETTINGS: UserSettings = {
@@ -54,6 +65,7 @@ export const DEFAULT_SETTINGS: UserSettings = {
   defaultCollection: null,
   stripLocation: true,
   mapCard: ["title", "place", "exposure", "camera"],
+  mapPinSize: "medium",
 };
 
 export const GEAR_NAME_MAX = 80;
@@ -81,6 +93,9 @@ export function uniqueGear(names: unknown[], max: number): string[] {
   }
   return out;
 }
+
+/** Each theme's page background; the browser's own bars (theme-color) use it too. */
+export const THEME_BACKGROUND = { light: "#f8f9fa", dark: "#121314" } as const;
 
 /** Inline script for <head>: applies "system" theme before the page paints (no flash). */
 export const THEME_SCRIPT = `(function(){try{var d=document.documentElement;var t=d.getAttribute("data-theme");var dark=t==="dark"||(t==="system"&&window.matchMedia("(prefers-color-scheme: dark)").matches);d.classList.toggle("dark",dark);}catch(e){}})();`;

@@ -57,7 +57,7 @@ function reset() {
       return {
         user_id: u.id, display_name: null, avatar_key: null, theme: "light", font: "signature",
         cameras: distinct("camera"), lenses: distinct("lens"), default_collection: null, strip_location: true,
-        map_card: ["title", "place", "exposure", "camera"],
+        map_card: ["title", "place", "exposure", "camera"], map_pin_size: "medium",
         updated_at: u.created_at,
       };
     }),

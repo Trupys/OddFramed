@@ -1,0 +1,5 @@
+/* Screenshots of windows opened over a collection page: its map, which loads
+   at its own pace, stays out of the picture (tests/visual/pages.spec.ts). */
+.mapboxgl-map {
+  visibility: hidden !important;
+}

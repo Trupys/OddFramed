@@ -117,10 +117,10 @@ export function AppPreview() {
         </div>
       </div>
 
-      {/* The chosen photo's card, as the map shows it. Above the pins: on
-          phones it covers part of the Glenfinnan pin, the photo it starts on. */}
-      <div className="absolute z-20 -bottom-6 -left-3 sm:-left-8 animate-[float-gentle_7s_ease-in-out_infinite] motion-reduce:animate-none [@media(max-height:560px)]:hidden">
-        <PhotoCard key={shown.id} photo={shown.card} fields={DEFAULT_SETTINGS.mapCard} className="animate-in fade-in duration-300" />
+      {/* The chosen photo's card, as the map shows it: over the map's corner,
+          or under the map on phones, where it would cover the photos. */}
+      <div className="relative z-20 w-fit mx-auto mt-4 sm:absolute sm:mx-0 sm:mt-0 sm:-bottom-6 sm:-left-8 animate-[float-gentle_7s_ease-in-out_infinite] motion-reduce:animate-none [@media(max-height:560px)]:hidden">
+        <PhotoCard key={shown.id} photo={shown.card} fields={DEFAULT_SETTINGS.mapCard} className="animate-pop-in origin-top sm:origin-bottom-left" />
       </div>
 
       <div className="absolute -top-4 -right-2 sm:-right-5 rounded-full border border-border bg-card shadow-lg px-3 py-1.5 text-[10px] sm:text-[11px] font-semibold flex items-center gap-1.5 animate-[float-gentle_8s_ease-in-out_infinite_1s] motion-reduce:animate-none">

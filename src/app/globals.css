@@ -119,3 +119,30 @@ html, body {
     transform: translateY(-6px);
   }
 }
+
+/* Gentle entrances for cards, pop-ups and windows: animate-fade-in and
+   animate-pop-in (a fade with a slight grow; set the origin with origin-*). */
+@theme {
+  --animate-fade-in: fade-in 0.3s ease-out both;
+  --animate-pop-in: pop-in 0.32s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes pop-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-fade-in,
+  .animate-pop-in {
+    animation: none;
+  }
+}

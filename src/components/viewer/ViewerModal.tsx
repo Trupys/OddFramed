@@ -488,9 +488,10 @@ export function ViewerModal({ image, isOpen, collections, gear, position, onClos
                 srcSet={srcSet}
                 sizes={srcSet ? VIEWER_SIZES : undefined}
                 alt={image.title}
-                className="object-contain max-h-[100%] max-w-[100%] pointer-events-auto shadow-2xl cursor-grab active:cursor-grabbing"
+                className={`object-contain max-h-[100%] max-w-[100%] pointer-events-auto shadow-2xl ${isEditing ? "" : "cursor-grab active:cursor-grabbing"}`}
                 onClick={(e) => e.stopPropagation()}
-                drag="x"
+                // Swiping changes photo, but not while this one is being edited.
+                drag={isEditing ? false : "x"}
                 dragConstraints={{ left: 0, right: 0 }}
                 dragElastic={0.2}
                 onDragEnd={(_, { offset }) => {
@@ -503,7 +504,7 @@ export function ViewerModal({ image, isOpen, collections, gear, position, onClos
 
           <div
             data-viewer-details
-            className={`w-full wide:w-[40%] flex-1 min-h-0 wide:h-dvh overflow-y-auto overscroll-contain bg-card px-5 wide:px-8 lg:px-12 ${isEditing ? "pt-6 wide:pt-16 lg:pt-20" : "py-6 wide:pt-16 wide:pb-8 lg:pt-24 lg:pb-12"} flex flex-col border-t wide:border-t-0 wide:border-l border-border/10`}
+            className={`w-full wide:w-[40%] flex-1 min-h-0 wide:h-dvh overflow-y-auto overflow-x-hidden overscroll-contain bg-card px-5 wide:px-8 lg:px-12 ${isEditing ? "pt-6 wide:pt-16 lg:pt-20" : "py-6 wide:pt-16 wide:pb-8 lg:pt-24 lg:pb-12"} flex flex-col border-t wide:border-t-0 wide:border-l border-border/10`}
             onClick={(e) => e.stopPropagation()}
           >
             {!isEditing ? (
@@ -628,8 +629,9 @@ export function ViewerModal({ image, isOpen, collections, gear, position, onClos
 
               </div>
             ) : (
-              /* Edit Mode: same width and calm spacing as the details view */
-              <div className="my-auto max-w-sm mx-auto w-full text-left animate-in fade-in">
+              /* Edit Mode: same width and calm spacing as the details view.
+                 Touch moves it up and down only (zooming still works). */
+              <div className="my-auto max-w-sm mx-auto w-full text-left animate-fade-in touch-pan-y touch-pinch-zoom">
                 {/* No second close button here: Cancel is always in view, Escape works,
                     and the viewer's own X sits right above this corner. */}
                 <div className="border-b border-border/40 pb-3 mb-4">
@@ -699,7 +701,7 @@ export function ViewerModal({ image, isOpen, collections, gear, position, onClos
                       type="datetime-local"
                       value={formData.takenAt}
                       onChange={(e) => setFormData({ ...formData, takenAt: e.target.value })}
-                      className={`${FIELD} cursor-pointer`}
+                      className={`${FIELD} min-w-0 cursor-pointer`}
                     />
                   </div>
 

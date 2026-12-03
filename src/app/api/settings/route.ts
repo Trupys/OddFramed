@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { errorMessage, getRequestUser, jsonError, readJson } from '@/lib/api';
 import { saveSettings, toSettings, type SettingsRow } from '@/lib/settings';
-import { DISPLAY_NAME_MAX, FONT_IDS, MAP_CARD_IDS, MAX_CAMERAS, MAX_LENSES, THEMES, cleanCardFields, uniqueGear } from '@/lib/settings-shared';
+import { DISPLAY_NAME_MAX, FONT_IDS, MAP_CARD_IDS, MAP_PIN_SIZE_IDS, MAX_CAMERAS, MAX_LENSES, THEMES, cleanCardFields, uniqueGear } from '@/lib/settings-shared';
 import { slugify } from '@/lib/slug';
 
 const schema = z
@@ -15,6 +15,7 @@ const schema = z
     defaultCollection: z.string().max(120).nullable(),
     stripLocation: z.boolean(),
     mapCard: z.array(z.enum(MAP_CARD_IDS as [string, ...string[]])).max(MAP_CARD_IDS.length),
+    mapPinSize: z.enum(MAP_PIN_SIZE_IDS as [string, ...string[]]),
   })
   .partial()
   .strict();
@@ -44,6 +45,7 @@ export async function PATCH(req: NextRequest) {
     }
     if (input.stripLocation !== undefined) changes.strip_location = input.stripLocation;
     if (input.mapCard !== undefined) changes.map_card = cleanCardFields(input.mapCard);
+    if (input.mapPinSize !== undefined) changes.map_pin_size = input.mapPinSize;
     if (Object.keys(changes).length === 0) return jsonError(400, 'Nothing to save');
 
     const row = await saveSettings(supabase, user.id, changes);

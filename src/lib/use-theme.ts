@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useSyncExternalStore } from "react";
-import type { FontChoice, Theme } from "@/lib/settings-shared";
+import { THEME_BACKGROUND, type FontChoice, type Theme } from "@/lib/settings-shared";
 
 const DARK_QUERY = "(prefers-color-scheme: dark)";
 
@@ -21,10 +21,17 @@ export function applyFont(font: FontChoice) {
   document.documentElement.setAttribute("data-font", font);
 }
 
+/** The browser's own bars (theme-color) follow the theme showing on the page. */
+function syncBrowserBars(dark: boolean) {
+  const color = dark ? THEME_BACKGROUND.dark : THEME_BACKGROUND.light;
+  document.querySelectorAll('meta[name="theme-color"]').forEach((meta) => meta.setAttribute("content", color));
+}
+
 /**
  * With the "System" theme, follow the device when it switches between light
  * and dark. Also re-checks when the page swaps theme without a reload (e.g.
- * signing out moves to "system", and React rewrites the class list).
+ * signing out moves to "system", and React rewrites the class list), and
+ * keeps the browser's bars the page's colour.
  */
 export function useSystemThemeSync() {
   useEffect(() => {
@@ -34,6 +41,7 @@ export function useSystemThemeSync() {
       // toggle() with the value it already has changes nothing, so the
       // observer below never loops.
       if (root.getAttribute("data-theme") === "system") root.classList.toggle("dark", media.matches);
+      syncBrowserBars(root.classList.contains("dark"));
     };
     const observer = new MutationObserver(update);
     observer.observe(root, { attributes: true, attributeFilter: ["data-theme", "class"] });

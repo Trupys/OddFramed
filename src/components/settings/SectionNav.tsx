@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type MouseEvent } from "react";
+import { useEffect, useRef, useState, type MouseEvent } from "react";
 import { Camera, CreditCard, Map as MapIcon, Palette, Upload, User, type LucideIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 
@@ -64,14 +64,34 @@ function Node({ icon: Icon, index, active }: { icon: LucideIcon; index: number; 
   );
 }
 
+/** Share of the line filled up to the section being read, for scaleX/scaleY (smoother than resizing it). */
+const filled = (active: number) => active / (SETTINGS_SECTIONS.length - 1);
+
+/** True once an element has scrolled up out of view. */
+function useScrolledPast() {
+  const ref = useRef<HTMLElement>(null);
+  const [past, setPast] = useState(false);
+  useEffect(() => {
+    const element = ref.current;
+    if (!element) return;
+    const observer = new IntersectionObserver(([entry]) => setPast(!entry.isIntersecting && entry.boundingClientRect.top < 0));
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+  return [ref, past] as const;
+}
+
 /**
  * The Settings sections as icons on a line, filled up to the one being read.
  * From tablets up, a column on the left that stays in view while the page
- * scrolls (labels beside the icons on large screens); on phones, a row above
- * the sections. Clicking glides to that section.
+ * scrolls (labels beside the icons on large screens). On phones, a row above
+ * the sections; once it scrolls away, a slim bar with the icons and the
+ * current section's name slides in at the top of the screen. Clicking glides
+ * to that section.
  */
 export function SectionNav() {
   const active = useActiveSection();
+  const [rowRef, scrolledPast] = useScrolledPast();
 
   const go = (event: MouseEvent<HTMLAnchorElement>, id: string) => {
     const target = document.getElementById(id);
@@ -91,13 +111,13 @@ export function SectionNav() {
 
   return (
     <div>
-      <nav aria-label="Settings sections" className="md:hidden mb-6">
+      <nav ref={rowRef} aria-label="Settings sections" className="md:hidden mb-6">
         <ol className="relative grid grid-cols-6">
           <span aria-hidden className="absolute top-[13px] left-[calc(100%/12)] right-[calc(100%/12)] h-0.5 rounded-full bg-border" />
           <span
             aria-hidden
-            className="absolute top-[13px] left-[calc(100%/12)] h-0.5 rounded-full bg-foreground transition-[width] duration-300"
-            style={{ width: `calc(100% / 6 * ${active})` }}
+            className="absolute top-[13px] left-[calc(100%/12)] right-[calc(100%/12)] h-0.5 rounded-full bg-foreground origin-left transition-transform duration-300 ease-out"
+            style={{ transform: `scaleX(${filled(active)})` }}
           />
           {SETTINGS_SECTIONS.map(({ id, label, icon }, index) => (
             <li key={id} className="min-w-0">
@@ -113,6 +133,38 @@ export function SectionNav() {
         </ol>
       </nav>
 
+      {/* Phones, once the row above has scrolled away. Fixed rather than
+          sticky (see below); moved with a transform, so it glides smoothly. */}
+      <nav
+        aria-label="Settings sections"
+        inert={!scrolledPast}
+        className={cn(
+          "md:hidden fixed inset-x-0 top-0 z-40 border-b bg-background pt-[env(safe-area-inset-top)] transition-[translate,visibility] duration-300 ease-out motion-reduce:transition-none",
+          scrolledPast ? "translate-y-0" : "invisible -translate-y-full",
+        )}
+      >
+        <div className="flex items-center gap-3 h-13 px-4 max-w-3xl mx-auto">
+          <span aria-hidden className="min-w-0 flex-1 truncate text-xs font-semibold text-foreground">
+            {SETTINGS_SECTIONS[active].label}
+          </span>
+          <ol className="relative flex shrink-0 items-center gap-1">
+            <span aria-hidden className="absolute top-1/2 -mt-px left-3.5 right-3.5 h-0.5 rounded-full bg-border" />
+            <span
+              aria-hidden
+              className="absolute top-1/2 -mt-px left-3.5 right-3.5 h-0.5 rounded-full bg-foreground origin-left transition-transform duration-300 ease-out"
+              style={{ transform: `scaleX(${filled(active)})` }}
+            />
+            {SETTINGS_SECTIONS.map(({ id, label, icon }, index) => (
+              <li key={id}>
+                <a {...link(id, label, index)} aria-label={label} className="group flex">
+                  <Node icon={icon} index={index} active={active} />
+                </a>
+              </li>
+            ))}
+          </ol>
+        </div>
+      </nav>
+
       {/* Fixed rather than sticky: the page's body is its own scroll box, which
           stops sticky elements. With no left/right set, it keeps its place in
           the left column. --step is the height of one section's row. */}
@@ -124,8 +176,8 @@ export function SectionNav() {
           <span aria-hidden className="absolute left-[13px] top-[calc(var(--step)/2)] bottom-[calc(var(--step)/2)] w-0.5 rounded-full bg-border" />
           <span
             aria-hidden
-            className="absolute left-[13px] top-[calc(var(--step)/2)] w-0.5 rounded-full bg-foreground transition-[height] duration-300"
-            style={{ height: `calc(var(--step) * ${active})` }}
+            className="absolute left-[13px] top-[calc(var(--step)/2)] bottom-[calc(var(--step)/2)] w-0.5 rounded-full bg-foreground origin-top transition-transform duration-300 ease-out"
+            style={{ transform: `scaleY(${filled(active)})` }}
           />
           {SETTINGS_SECTIONS.map(({ id, label, icon }, index) => (
             <li key={id}>

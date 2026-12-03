@@ -26,6 +26,7 @@ import {
   GEAR_NAME_MAX,
   MAP_CARD_FIELDS,
   MAP_CARD_IDS,
+  MAP_PIN_SIZES,
   MAX_CAMERAS,
   MAX_LENSES,
   type FontChoice,
@@ -496,7 +497,7 @@ export function SettingsClient({
             </div>
           </Section>
 
-          <Section id="map" title="Map" description="What the card shows when you point at a photo on your map.">
+          <Section id="map" title="Map" description="How big your photos appear on the map, and what their card shows when you point at one.">
             <div className="grid gap-6 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-start">
               <div>
                 <span className={LABEL} id="map-card-label">Photo card shows</span>
@@ -520,6 +521,37 @@ export function SettingsClient({
                   })}
                 </div>
                 <p className="text-[11px] text-muted-foreground mt-2">The photo itself always shows. Details a photo doesn&apos;t have are left out.</p>
+
+                <span className={cn(LABEL, "mt-6")} id="map-pin-size-label">Photo size on the map</span>
+                <div role="radiogroup" aria-labelledby="map-pin-size-label" className="grid grid-cols-3 gap-2 sm:gap-3 max-w-sm">
+                  {MAP_PIN_SIZES.map(({ id, label, scale }) => {
+                    const active = settings.mapPinSize === id;
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        role="radio"
+                        aria-checked={active}
+                        onClick={() => id !== settings.mapPinSize && void update({ mapPinSize: id })}
+                        className={cn(
+                          "flex flex-col items-center gap-2 rounded-lg border px-2 pt-3 pb-2 transition-colors",
+                          active ? "border-foreground ring-1 ring-foreground" : "border-border hover:border-foreground/40",
+                        )}
+                      >
+                        <span className="flex h-11 items-center" aria-hidden>
+                          {/* eslint-disable-next-line @next/next/no-img-element -- small static preview image */}
+                          <img
+                            src={PREVIEW_PHOTOS[0].pin}
+                            alt=""
+                            style={{ width: Math.round(32 * scale), height: Math.round(32 * scale) }}
+                            className="rounded-md border-2 border-white object-cover shadow-md"
+                          />
+                        </span>
+                        <span className="text-xs font-semibold">{label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
               <figure className="flex flex-col items-center gap-2">
                 <PhotoCard photo={PREVIEW_PHOTOS[0].card} fields={settings.mapCard} className="shadow-md" />

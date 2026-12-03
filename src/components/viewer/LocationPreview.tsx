@@ -15,8 +15,8 @@ const WIDTH = 288;
 const HEIGHT = 192;
 /** Room the map needs; it opens above the coordinates unless there's more room below. */
 const ROOM = HEIGHT + 24;
-/** The photo's surroundings, a little wider than a town. */
-const ZOOM = 8;
+/** The photo's surroundings: its region, so the place is easy to recognise. */
+const ZOOM = 5;
 
 /**
  * The photo's coordinates. Pointing at them (or focusing them with the
@@ -101,9 +101,9 @@ export function LocationPreview({ image, location }: { image: ImageData; locatio
           role="group"
           aria-label={`Map of where ${image.title || "this photo"} was taken`}
           className={cn(
-            "absolute right-0 z-20 transition-opacity duration-150",
+            "absolute right-0 z-20 transition-[opacity,translate,visibility] duration-300 ease-out motion-reduce:transition-none",
             below ? "top-full pt-2" : "bottom-full pb-2",
-            open ? "opacity-100" : "invisible opacity-0",
+            open ? "opacity-100" : cn("invisible opacity-0", below ? "-translate-y-1" : "translate-y-1"),
           )}
         >
           <div className="relative overflow-hidden rounded-xl border border-border bg-muted shadow-2xl" style={{ width: WIDTH, height: HEIGHT }}>

@@ -32,10 +32,12 @@ async function openProfileMenu(page: Page, name = OWNER.full_name) {
 
 const ownerPhotos = async () => (await mockState()).photos.filter((p) => p.user_id === OWNER.id);
 const ownerRow = async () => (await mockState()).users.find((u) => u.id === OWNER.id)!;
-type SettingsRow = { theme: string; font: string; display_name: string | null; avatar_key: string | null; cameras: string[]; lenses: string[]; default_collection: string | null; strip_location: boolean; map_card: string[] };
+type SettingsRow = { theme: string; font: string; display_name: string | null; avatar_key: string | null; cameras: string[]; lenses: string[]; default_collection: string | null; strip_location: boolean; map_card: string[]; map_pin_size: string };
 const ownerSettings = async () =>
   ((await mockState()) as unknown as { user_settings: (SettingsRow & { user_id: string })[] }).user_settings.find((r) => r.user_id === OWNER.id)!;
 const saved = (page: Page) => expect(page.getByText("Saved", { exact: true })).toBeVisible();
+/** A phone: touch screen, iPhone-sized. */
+const PHONE = { viewport: { width: 402, height: 874 }, hasTouch: true, isMobile: true };
 
 /** A real JPEG padded past the backup route's 4 MB limit (decoders ignore the padding). */
 function bigJpeg() {
@@ -98,6 +100,21 @@ test.describe("signed out", () => {
     await expect(preview.locator('img[src="/preview/map.webp"]')).toBeVisible();
     await preview.getByRole("button", { name: "Satellite view" }).click();
     await expect(preview.locator('img[src="/preview/map-satellite.webp"]')).toBeVisible();
+  });
+
+  test("sign-in on a phone: just the preview under the form, and every preview photo can be tapped", async ({ browser, baseURL }) => {
+    const context = await browser.newContext(PHONE);
+    const page = await context.newPage();
+    await page.goto(baseURL!);
+    await expect(page.getByText("Every photo pinned on a map")).toBeHidden();
+    const preview = page.getByRole("figure", { name: /preview of OddFramed/ });
+    for (const [country, title] of [["Italy", "Forest waterfall"], ["Scotland", "Glenfinnan Viaduct"], ["Lithuania", "Winter road"], ["Scotland", "Glenfinnan Viaduct"]]) {
+      const photo = preview.getByRole("button", { name: `Show the photo from ${country}` });
+      await photo.tap({ timeout: 5_000 }); // fails if anything covers it
+      await expect(photo).toHaveAttribute("aria-pressed", "true");
+      await expect(preview).toContainText(title);
+    }
+    await context.close();
   });
 
   test("a failed sign-in shows a message once, without leaving it in the address bar", async ({ page }) => {
@@ -372,10 +389,11 @@ test.describe("signed in", () => {
     await page.getByRole("button", { name: "Upload photos" }).click();
     await page.locator('input[type="file"]').setInputFiles(["exif-paris.jpg", "arch-landscape.jpg", "scan.tiff"].map((f) => path.join(IMAGES, f)));
     await expect(page.locator('img[alt="Scan"]')).toBeVisible({ timeout: 30_000 });
-    await expect(page.getByText("2 photos have no location yet")).toBeVisible();
+    // No notice box: the tiles say "No location", and a red mark by the photo count places them.
+    await expect(page.getByText("no location yet")).toHaveCount(0);
     await expect(page.getByText("No location", { exact: true })).toHaveCount(2);
 
-    await page.getByRole("button", { name: "Add locations" }).click();
+    await page.getByRole("button", { name: "2 without a location, add them" }).click();
     const first = page.getByRole("dialog", { name: "Location of Arch landscape" });
     await expect(first).toContainText("Photo 1 of 2");
     // It starts where the batch's other photo was taken (Paris).
@@ -386,7 +404,7 @@ test.describe("signed in", () => {
     await second.getByRole("button", { name: "Skip" }).click();
     await expect(second).toHaveCount(0);
 
-    await expect(page.getByText("1 photo has no location yet")).toBeVisible();
+    await expect(page.getByRole("button", { name: "1 without a location, add it" })).toBeVisible();
     await expect(page.getByText("No location", { exact: true })).toHaveCount(1);
     await page.getByRole("button", { name: /Upload All/ }).click();
     await expect(page.getByRole("heading", { name: "Missing Locations" })).toBeVisible();
@@ -398,6 +416,51 @@ test.describe("signed in", () => {
     expect(Number(arch.latitude)).toBeCloseTo(48.8584, 3);
     expect(Number(arch.longitude)).toBeCloseTo(2.2945, 3);
     expect(photos.find((p) => p.title === "Scan")!.latitude).toBeNull();
+  });
+
+  test("moving the map of a photo that already has a location asks first", async ({ page }) => {
+    await page.goto("/collections");
+    await page.getByRole("button", { name: "Upload photos" }).click();
+    await page.locator('input[type="file"]').setInputFiles(path.join(IMAGES, "exif-paris.jpg"));
+    await page.locator('img[alt="Exif paris"]').locator("..").click();
+    const field = page.getByPlaceholder("e.g. 35.6895, 139.6917");
+    await expect(field).toHaveValue("48.8584, 2.2945");
+    const canvas = page.locator(".mapboxgl-canvas");
+    await expect(canvas).toBeVisible();
+    await page.waitForTimeout(2000); // the mini map settles
+    const drag = async () => {
+      const box = (await canvas.boundingBox())!;
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(box.x + box.width / 2 - 90, box.y + box.height / 2 - 40, { steps: 10 });
+      await page.mouse.up();
+    };
+    const ask = page.getByText("Move this photo's location here?");
+
+    await drag();
+    await expect(ask).toBeVisible();
+    await expect(field).toHaveValue("48.8584, 2.2945"); // nothing changes until confirmed
+    await page.getByRole("button", { name: "Keep", exact: true }).click();
+    await expect(ask).toBeHidden();
+    await expect(field).toHaveValue("48.8584, 2.2945");
+
+    // Zooming keeps the pin on the spot, so it doesn't ask.
+    const box = (await canvas.boundingBox())!;
+    await page.mouse.move(box.x + 30, box.y + 30);
+    await page.mouse.wheel(0, -300);
+    await page.waitForTimeout(1500);
+    await expect(ask).toBeHidden();
+    await expect(field).toHaveValue("48.8584, 2.2945");
+
+    await drag();
+    await page.getByRole("button", { name: "Move here" }).click();
+    await expect(ask).toBeHidden();
+    await expect(field).not.toHaveValue("48.8584, 2.2945");
+    // Once moved here, it moves without asking again.
+    const moved = await field.inputValue();
+    await drag();
+    await expect(field).not.toHaveValue(moved);
+    await expect(ask).toBeHidden();
   });
 
   test("editing a photo has no close button; closing the window asks first and defaults to keeping them", async ({ page }) => {
@@ -775,6 +838,29 @@ test.describe("header and settings", () => {
     await expect(page).toHaveURL(/\/settings$/);
     await expect(page.getByRole("heading", { name: "Profile" })).toBeVisible();
     await expect(page.getByRole("link", { name: /Settings, back to the map/ })).toBeVisible();
+  });
+
+  test("on phones the Settings sections stay at the top of the screen while scrolling", async ({ browser, baseURL }) => {
+    const context = await browser.newContext(PHONE);
+    await loginAs(context, baseURL!);
+    const page = await context.newPage();
+    await page.goto("/settings");
+    const navs = page.getByRole("navigation", { name: "Settings sections" });
+    await expect(navs).toHaveCount(1); // the row above the sections
+    await page.evaluate(() => window.scrollTo(0, 1200));
+    await expect(navs).toHaveCount(2);
+    const bar = navs.nth(1);
+    await expect.poll(async () => (await bar.boundingBox())?.y).toBe(0);
+    await bar.getByRole("link", { name: "Map" }).tap();
+    await expect(page.locator("#map-title")).toBeInViewport();
+    await expect(bar).toContainText("Map");
+    const barHeight = (await bar.boundingBox())!.height;
+    await expect.poll(async () => (await page.locator("#map-title").boundingBox())!.y).toBeGreaterThan(barHeight); // not under the bar
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    await expect(bar).toContainText("Plan & account");
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await expect(navs).toHaveCount(1); // back at the top, the row shows instead
+    await context.close();
   });
 
   test("theme and font are saved and used on every page", async ({ page }) => {
@@ -1291,6 +1377,83 @@ test.describe("photos, collections and your account", () => {
     pin = await pointAtTableMountain();
     await expect(pin).toContainText("2026");
     await expect(pin).not.toContainText("Canon EOS R50");
+  });
+
+  test("a collection shows a map of only its own photos; a photo there opens in the viewer", async ({ page }) => {
+    await page.goto("/collections/lisbon");
+    const map = page.locator(".mapboxgl-map");
+    await expect(map).toHaveCount(1);
+    await expect(map.getByRole("button", { name: "Open Alfama Rooftops" })).toBeVisible();
+    // Ribeira too; Tram 28 has no location, and other collections' photos aren't here.
+    await expect(map.getByRole("button", { name: /^Open / })).toHaveCount(2);
+    await expect(map.getByRole("button", { name: /photos here/ })).toHaveCount(0);
+    await page.waitForTimeout(1500); // the map settles
+
+    // Pointing at a photo shows its card on the page, over the map's edge if needed.
+    await map.getByRole("button", { name: "Open Alfama Rooftops" }).hover();
+    await expect(page.locator("body > button")).toContainText("RF 50mm F1.8 STM");
+
+    await map.getByRole("button", { name: "Open Ribeira" }).click();
+    await expect(page).toHaveURL(/\/collections\/lisbon\?photo=p02$/);
+    await expect(page.getByRole("heading", { name: "Ribeira" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page).toHaveURL(/\/collections\/lisbon$/);
+
+    // Searching narrows the map too.
+    await page.getByLabel("Search this collection").fill("Ribeira");
+    await expect(map.getByRole("button", { name: /^Open / })).toHaveCount(1);
+  });
+
+  test("on touch screens the first tap on a map photo shows its card, the next one opens it", async ({ browser, baseURL }) => {
+    const context = await browser.newContext(PHONE);
+    await loginAs(context, baseURL!);
+    const page = await context.newPage();
+    await page.goto("/collections/tokyo");
+    const map = page.locator(".mapboxgl-map");
+    const pin = map.getByRole("button", { name: "Open Sapporo Snow" });
+    await expect(pin).toBeVisible();
+    await page.waitForTimeout(1500);
+    await pin.tap();
+    const card = page.locator("body > button");
+    await expect(card).toContainText("Sapporo Snow");
+    await expect(page).toHaveURL(/\/collections\/tokyo$/); // not opened yet
+    await pin.tap();
+    await expect(page).toHaveURL(/\/collections\/tokyo\?photo=p09$/);
+    await expect(page.getByRole("heading", { name: "Sapporo Snow" })).toBeVisible();
+
+    // The big map: tapping the card itself opens the photo too.
+    await page.goto("/");
+    const bubble = page.getByRole("button", { name: "3 photos here, zoom in" }).first();
+    await expect(bubble).toBeVisible();
+    await page.waitForTimeout(2000);
+    const anyPin = page.locator(".mapboxgl-marker").getByRole("button", { name: /^Open / }).first();
+    await expect(anyPin).toBeVisible();
+    const name = (await anyPin.getAttribute("aria-label"))!.replace(/^Open /, "");
+    await anyPin.tap();
+    await expect(anyPin).toContainText(name); // the card, inside the photo's button
+    await expect(page).toHaveURL(/\/$/);
+    await anyPin.locator("span").last().tap(); // the card
+    await expect(page).toHaveURL(/\/collections\/[a-z-]+\?photo=p\d+$/);
+    await context.close();
+  });
+
+  test("Settings -> Map sets how big photos appear on the map", async ({ page }) => {
+    const pinWidth = async () => {
+      await page.goto("/");
+      const pin = page.getByRole("button", { name: "Open Table Mountain" });
+      await expect(pin).toBeVisible();
+      await page.waitForTimeout(1500); // the map settles
+      return (await pin.boundingBox())!.width;
+    };
+    const medium = await pinWidth();
+    await page.goto("/settings#map");
+    const large = page.locator("#map").getByRole("radio", { name: "Large" });
+    await expect(page.locator("#map").getByRole("radio", { name: "Medium" })).toHaveAttribute("aria-checked", "true");
+    await large.click();
+    await expect(large).toHaveAttribute("aria-checked", "true");
+    await saved(page);
+    expect((await ownerSettings()).map_pin_size).toBe("large");
+    expect(await pinWidth()).toBeGreaterThan(medium * 1.25);
   });
 
   test("the map switches to satellite photos and remembers it", async ({ page }) => {

@@ -70,7 +70,7 @@ export function CreateCollectionCard() {
         </>
       ) : (
         /* Inline Modal Box */
-        <div className="w-full max-w-xs border border-border rounded-xl p-5 bg-card shadow-2xl animate-in fade-in zoom-in-95 text-center">
+        <div className="w-full max-w-xs border border-border rounded-xl p-5 bg-card shadow-2xl animate-pop-in text-center">
           <h4 className="text-xs font-bold uppercase tracking-widest text-foreground mb-3">
             New Collection Name
           </h4>

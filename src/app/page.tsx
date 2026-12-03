@@ -44,7 +44,7 @@ export default async function Home({ searchParams }: { searchParams: Promise<{ a
 
   return (
     <div className="relative">
-      <GlobeMap images={images} cardFields={settings.mapCard} />
+      <GlobeMap images={images} cardFields={settings.mapCard} pinSize={settings.mapPinSize} />
       {placed === 0 && <MapEmptyHint hasPhotos={images.length > 0} />}
     </div>
   );

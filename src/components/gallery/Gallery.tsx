@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useImperativeHandle, useMemo, useState, useSyncExternalStore, type Ref } from "react";
 import { ImageCard } from "./ImageCard";
 import { ViewerModal } from "../viewer/ViewerModal";
 import { CollectionOption, ImageData } from "@/types";
@@ -37,15 +37,20 @@ function toColumns(images: ImageData[], count: number) {
   return columns.map((col) => col.items);
 }
 
+/** Lets the page open a photo in the viewer (e.g. from the collection's map). */
+export type GalleryHandle = { open: (id: string) => void };
+
 export function Gallery({
   images,
   collections,
   gear,
+  ref,
 }: {
   images: ImageData[];
   collections: CollectionOption[];
   /** Camera bag from Settings, for the photo editor. */
   gear?: { cameras: string[]; lenses: string[] };
+  ref?: Ref<GalleryHandle>;
 }) {
   const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
   // null while rendering on the server (screen width unknown).
@@ -104,6 +109,12 @@ export function Gallery({
     setSelectedIndex(index);
     window.history.pushState({ ...window.history.state, oddframedViewer: true }, "", photoUrl(images[index].id));
   };
+  useImperativeHandle(ref, () => ({
+    open: (id: string) => {
+      const index = indexOf(id);
+      if (index >= 0) openModal(index);
+    },
+  }));
   const closeModal = () => {
     // Opened by a click here: step back, so Back/Forward stay natural.
     if (window.history.state?.oddframedViewer) window.history.back();

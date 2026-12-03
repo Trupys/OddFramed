@@ -126,7 +126,7 @@ export function CollectionCard({ collection }: CollectionCardProps) {
       <div className="pt-2 relative">
         {isConfirmingDelete ? (
           /* Delete: say what happens to the photos, and let the user choose */
-          <div role="alertdialog" aria-label={`Delete ${collection.title}?`} className="flex flex-col gap-2.5 animate-in fade-in">
+          <div role="alertdialog" aria-label={`Delete ${collection.title}?`} className="flex flex-col gap-2.5 animate-fade-in">
             <p className="text-sm font-semibold text-foreground">
               Delete &ldquo;{collection.title}&rdquo;?
             </p>
@@ -210,7 +210,7 @@ export function CollectionCard({ collection }: CollectionCardProps) {
           </div>
         ) : (
           /* Inline Rename Form */
-          <div className="flex flex-col gap-2 animate-in fade-in">
+          <div className="flex flex-col gap-2 animate-fade-in">
             <div className="flex items-center gap-2">
               <input
                 type="text"
@@ -260,7 +260,7 @@ export function CollectionCard({ collection }: CollectionCardProps) {
               </button>
             </div>
             <div className="flex justify-between gap-2">
-              <p className="text-xs text-destructive font-medium animate-in fade-in min-h-4">{errorMsg}</p>
+              <p className="text-xs text-destructive font-medium animate-fade-in min-h-4">{errorMsg}</p>
               <span className="text-[10px] text-muted-foreground tabular-nums shrink-0">{titleInput.length}/50</span>
             </div>
           </div>

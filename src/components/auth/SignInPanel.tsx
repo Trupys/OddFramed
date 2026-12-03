@@ -151,8 +151,9 @@ export function SignInPanel({
         )}
       </div>
 
-      {/* Left out where it would only fit by scrolling the side-by-side layout (the preview shows the same). */}
-      <ul className="mt-[clamp(1rem,3dvh,2rem)] pt-[clamp(0.75rem,2.5dvh,1.5rem)] border-t border-border/60 space-y-2.5 text-sm [@media(max-height:560px)]:hidden wide:[@media(max-height:930px)]:hidden">
+      {/* Only beside the preview on tall screens: on phones the preview right
+          below says the same, and elsewhere it would only fit by scrolling. */}
+      <ul className="hidden wide:[@media(min-height:931px)]:block mt-[clamp(1rem,3dvh,2rem)] pt-[clamp(0.75rem,2.5dvh,1.5rem)] border-t border-border/60 space-y-2.5 text-sm">
         {[
           { icon: Globe2, text: "Every photo pinned on a map you can spin and zoom" },
           { icon: Camera, text: "Camera, lens, date and place read from the file" },

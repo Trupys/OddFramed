@@ -6,7 +6,7 @@ import { getSessionUser } from "@/lib/supabase/server";
 import { getAccountSummary } from "@/lib/account";
 import { getGalleryData } from "@/lib/gallery-provider";
 import { getUserSettings } from "@/lib/settings";
-import { DEFAULT_SETTINGS, THEME_SCRIPT } from "@/lib/settings-shared";
+import { DEFAULT_SETTINGS, THEME_BACKGROUND, THEME_SCRIPT } from "@/lib/settings-shared";
 import { paymentsAvailable } from "@/lib/stripe";
 import { SITE_DESCRIPTION, SITE_NAME, SITE_URL } from "@/lib/site";
 import "./globals.css";
@@ -48,12 +48,18 @@ export const metadata: Metadata = {
   twitter: { card: "summary_large_image", title: SITE_NAME, description: SITE_DESCRIPTION },
 };
 
-export const viewport: Viewport = {
-  themeColor: [
-    { media: "(prefers-color-scheme: light)", color: "#f8f9fa" },
-    { media: "(prefers-color-scheme: dark)", color: "#121314" },
-  ],
-};
+/** The browser's bars take the colour of the theme the user chose (or the device's). */
+export async function generateViewport(): Promise<Viewport> {
+  const user = await getSessionUser();
+  const theme = user ? (await getUserSettings(user.id)).theme : "system";
+  if (theme !== "system") return { themeColor: THEME_BACKGROUND[theme] };
+  return {
+    themeColor: [
+      { media: "(prefers-color-scheme: light)", color: THEME_BACKGROUND.light },
+      { media: "(prefers-color-scheme: dark)", color: THEME_BACKGROUND.dark },
+    ],
+  };
+}
 
 /** Signed out there are no settings yet: follow the device's light/dark mode. */
 const SIGNED_OUT_SETTINGS = { ...DEFAULT_SETTINGS, theme: "system" as const };

@@ -125,7 +125,7 @@ export function Header({ user, collectionTitles, paymentsEnabled, defaultCollect
         borderColor: 'var(--header-border-color, var(--accent))',
         opacity: 'var(--header-border-opacity, 1)'
       }}
-      className="sticky h-(--header-h) top-0 left-0 right-0 z-50 w-full border-b bg-background/80 backdrop-blur-md transition-colors duration-500"
+      className="sticky h-(--header-h) top-0 left-0 right-0 z-50 w-full border-b bg-background transition-colors duration-500"
     >
       <div className="container mx-auto px-4 lg:px-8 h-full">
         <div className="flex h-full items-center justify-between relative gap-3">

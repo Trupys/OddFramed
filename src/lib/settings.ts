@@ -6,6 +6,7 @@ import { publicUrlFor } from "@/lib/r2";
 import {
   DEFAULT_SETTINGS,
   FONT_IDS,
+  MAP_PIN_SIZE_IDS,
   MAX_CAMERAS,
   MAX_LENSES,
   THEMES,
@@ -17,7 +18,7 @@ import {
   type UserSettings,
 } from "@/lib/settings-shared";
 
-/** Row of public.user_settings (supabase/migrations/20261204000000_user_settings.sql, map_card from 20261207000000_map_card.sql). */
+/** Row of public.user_settings (supabase/migrations/20261204000000_user_settings.sql; map_card and map_pin_size from later migrations). */
 export interface SettingsRow {
   user_id: string;
   display_name: string | null;
@@ -30,6 +31,8 @@ export interface SettingsRow {
   strip_location: boolean | null;
   /** Missing until the map_card migration has been run. */
   map_card?: string[] | null;
+  /** Missing until the map_pin_size migration has been run. */
+  map_pin_size?: string | null;
 }
 
 /** True when the settings table doesn't exist yet (migration not run). */
@@ -60,6 +63,7 @@ export function toSettings(row: SettingsRow | null): UserSettings {
     defaultCollection: row.default_collection || null,
     stripLocation: row.strip_location ?? DEFAULT_SETTINGS.stripLocation,
     mapCard: cleanCardFields(row.map_card) ?? DEFAULT_SETTINGS.mapCard,
+    mapPinSize: MAP_PIN_SIZE_IDS.find((size) => size === row.map_pin_size) ?? DEFAULT_SETTINGS.mapPinSize,
   };
 }
 

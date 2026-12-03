@@ -1,3 +1,4 @@
+import path from "node:path";
 import { test, expect, type Page } from "@playwright/test";
 import { loginAs, resetMock, settle } from "../helpers";
 
@@ -9,6 +10,8 @@ import { loginAs, resetMock, settle } from "../helpers";
 // is masked by default. Set VISUAL_UNMASK_MAP=1 to compare it too.
 const maskMap = !process.env.VISUAL_UNMASK_MAP;
 const mapMask = (page: Page) => (maskMap ? [page.locator(".mapboxgl-canvas")] : []);
+// Windows opened over a collection page: its map, which loads at its own pace, stays out of the picture.
+const hideMap = path.join(__dirname, "hide-map.css");
 
 test.beforeEach(async ({ page }) => {
   await resetMock();
@@ -56,8 +59,8 @@ test.describe("logged in", () => {
   test("dark theme", async ({ page }) => {
     expect((await page.request.patch("/api/settings", { data: { theme: "dark" } })).status()).toBe(200);
     await page.goto("/collections/lisbon");
-    await settle(page);
-    await expect(page).toHaveScreenshot("gallery-lisbon-dark.png", { fullPage: true });
+    await waitForMap(page);
+    await expect(page).toHaveScreenshot("gallery-lisbon-dark.png", { fullPage: true, mask: mapMask(page) });
   });
 
   test("profile menu: plan, storage and photo limits", async ({ page }) => {
@@ -66,7 +69,7 @@ test.describe("logged in", () => {
     await page.getByRole("button", { name: /Test User/ }).click();
     await expect(page.getByText("11 / 50 photos")).toBeVisible();
     await page.waitForTimeout(400);
-    await expect(page).toHaveScreenshot("profile-menu.png");
+    await expect(page).toHaveScreenshot("profile-menu.png", { stylePath: hideMap });
   });
 
   test("upload modal", async ({ page }) => {
@@ -76,7 +79,7 @@ test.describe("logged in", () => {
     // "Drop photos here" with a mouse, "Add your photos" on touch screens.
     await expect(page.getByRole("button", { name: "Choose photos to upload" })).toBeVisible();
     await page.waitForTimeout(400);
-    await expect(page).toHaveScreenshot("upload-modal.png");
+    await expect(page).toHaveScreenshot("upload-modal.png", { stylePath: hideMap });
   });
 
   test("pricing modal", async ({ page }) => {
@@ -86,7 +89,7 @@ test.describe("logged in", () => {
     await page.getByRole("menuitem", { name: "Upgrade" }).click();
     await expect(page.getByText("Upgrade Storage & Limits")).toBeVisible();
     await page.waitForTimeout(400);
-    await expect(page).toHaveScreenshot("pricing-modal.png");
+    await expect(page).toHaveScreenshot("pricing-modal.png", { stylePath: hideMap });
   });
 
   test("collections index", async ({ page }) => {
@@ -119,8 +122,8 @@ test.describe("logged in", () => {
     test(`gallery: ${slug}`, async ({ page }) => {
       await page.goto(`/collections/${slug}`);
       await expect(page.locator("header")).toContainText(title);
-      await settle(page);
-      await expect(page).toHaveScreenshot(`gallery-${slug}.png`, { fullPage: true });
+      await waitForMap(page); // the collection's own map, with its photos
+      await expect(page).toHaveScreenshot(`gallery-${slug}.png`, { fullPage: true, mask: mapMask(page) });
     });
   }
 
@@ -131,12 +134,12 @@ test.describe("logged in", () => {
     await expect(page.getByRole("heading", { name: "Alfama Rooftops" })).toBeVisible();
     await page.waitForTimeout(1000);
     // "Taken" includes the time, shown in the computer's time zone.
-    await expect(page).toHaveScreenshot("viewer-alfama.png", { mask: [page.locator("[data-taken]")] });
+    await expect(page).toHaveScreenshot("viewer-alfama.png", { mask: [page.locator("[data-taken]")], stylePath: hideMap });
 
     await page.getByRole("button", { name: /Edit Parameters/ }).click();
     await expect(page.getByText("Edit Photo Parameters")).toBeVisible();
     await page.waitForTimeout(400);
     // The date and time are shown in the computer's time zone; mask them.
-    await expect(page).toHaveScreenshot("viewer-edit.png", { mask: [page.locator('input[type="datetime-local"]')] });
+    await expect(page).toHaveScreenshot("viewer-edit.png", { mask: [page.locator('input[type="datetime-local"]')], stylePath: hideMap });
   });
 });
