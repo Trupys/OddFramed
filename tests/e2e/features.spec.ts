@@ -32,7 +32,7 @@ async function openProfileMenu(page: Page, name = OWNER.full_name) {
 
 const ownerPhotos = async () => (await mockState()).photos.filter((p) => p.user_id === OWNER.id);
 const ownerRow = async () => (await mockState()).users.find((u) => u.id === OWNER.id)!;
-type SettingsRow = { theme: string; font: string; display_name: string | null; avatar_key: string | null; cameras: string[]; lenses: string[]; default_collection: string | null; strip_location: boolean };
+type SettingsRow = { theme: string; font: string; display_name: string | null; avatar_key: string | null; cameras: string[]; lenses: string[]; default_collection: string | null; strip_location: boolean; map_card: string[] };
 const ownerSettings = async () =>
   ((await mockState()) as unknown as { user_settings: (SettingsRow & { user_id: string })[] }).user_settings.find((r) => r.user_id === OWNER.id)!;
 const saved = (page: Page) => expect(page.getByText("Saved", { exact: true })).toBeVisible();
@@ -84,6 +84,22 @@ test.describe("signed out", () => {
     await expect(page.getByRole("heading", { name: "Welcome back" })).toBeVisible();
   });
 
+  test("sign-in preview: pointing at a photo shows its details; a switch shows satellite photos", async ({ page }) => {
+    await page.goto("/");
+    const preview = page.getByRole("figure", { name: /preview of OddFramed/ });
+    await expect(preview).toContainText("Glenfinnan Viaduct");
+    const italy = preview.getByRole("button", { name: "Show the photo from Italy" });
+    await italy.hover();
+    await expect(italy).toHaveAttribute("aria-pressed", "true");
+    await expect(preview).toContainText("Forest waterfall");
+    await expect(preview).toContainText("Fujifilm X-T5");
+    await expect(preview).not.toContainText("Glenfinnan Viaduct");
+
+    await expect(preview.locator('img[src="/preview/map.webp"]')).toBeVisible();
+    await preview.getByRole("button", { name: "Satellite view" }).click();
+    await expect(preview.locator('img[src="/preview/map-satellite.webp"]')).toBeVisible();
+  });
+
   test("a failed sign-in shows a message once, without leaving it in the address bar", async ({ page }) => {
     await page.goto("/?auth_error=true");
     await expect(page.getByText("Sign-in didn't complete. Please try again.")).toBeVisible();
@@ -125,9 +141,17 @@ test.describe("signed out", () => {
     await page.getByLabel("Email address").fill("photographer@example.com");
     await password(page).fill("short");
     await createAccount.click();
-    await expect(page.getByText("Use at least 8 characters.")).toBeVisible();
+    await expect(page.getByText("Use at least 8 characters, including an uppercase letter, a number and a special character (like ! ? # or %).")).toBeVisible();
 
+    // Long enough, but missing kinds of characters: it says which ones.
     await password(page).fill("a long password");
+    await createAccount.click();
+    await expect(page.getByText("Your password needs an uppercase letter, a number and a special character (like ! ? # or %).")).toBeVisible();
+    await password(page).fill("A long password");
+    await createAccount.click();
+    await expect(page.getByText("Your password needs a number and a special character (like ! ? # or %).")).toBeVisible();
+
+    await password(page).fill("Long-Password-1");
     await page.getByRole("button", { name: "Show password" }).click();
     await expect(password(page)).toHaveAttribute("type", "text");
     await createAccount.click();
@@ -141,14 +165,14 @@ test.describe("signed out", () => {
   test("email accounts confirm their address, then sign in with their password", async ({ page, context }) => {
     await page.goto("/");
     await page.getByLabel("Email address").fill("photographer@example.com");
-    await password(page).fill("a long password");
+    await password(page).fill("Long-Password-1");
     await page.getByRole("button", { name: "Create account", exact: true }).click();
     await expect(page.getByText("Check your inbox")).toBeVisible();
 
     // Not confirmed yet: the form says so and can send the link again.
     await page.getByRole("button", { name: "Use a different email" }).click();
     await page.getByRole("tab", { name: "Sign in" }).click();
-    await password(page).fill("a long password");
+    await password(page).fill("Long-Password-1");
     await page.getByRole("button", { name: "Sign in", exact: true }).click();
     await expect(page.getByText("Confirm your email first")).toBeVisible();
     await page.getByRole("button", { name: "Send the link again" }).click();
@@ -169,7 +193,7 @@ test.describe("signed out", () => {
     await password(page).fill("not my password");
     await page.getByRole("button", { name: "Sign in", exact: true }).click();
     await expect(page.getByText("Wrong email or password.")).toBeVisible();
-    await password(page).fill("a long password");
+    await password(page).fill("Long-Password-1");
     await page.getByRole("button", { name: "Sign in", exact: true }).click();
     await expect(page).toHaveURL(/\/settings$/);
     expect((await context.cookies()).map((c) => c.name)).toContain("oddframed_returning");
@@ -190,8 +214,8 @@ test.describe("signed out", () => {
     await expect(page.getByText("Choose a new password")).toBeVisible();
     await page.getByLabel("New password").fill("short");
     await page.getByRole("button", { name: "Save password" }).click();
-    await expect(page.getByText("Use at least 8 characters.")).toBeVisible();
-    await page.getByLabel("New password").fill("my new password");
+    await expect(page.getByText("Use at least 8 characters, including an uppercase letter, a number and a special character (like ! ? # or %).")).toBeVisible();
+    await page.getByLabel("New password").fill("My-new-password-2");
     await page.getByRole("button", { name: "Save password" }).click();
     await saved(page);
     await expect(page).toHaveURL(/\/settings$/);
@@ -201,7 +225,7 @@ test.describe("signed out", () => {
     await page.goto("/");
     await page.getByRole("tab", { name: "Sign in" }).click();
     await page.getByLabel("Email address").fill(OWNER.email);
-    await password(page).fill("my new password");
+    await password(page).fill("My-new-password-2");
     await page.getByRole("button", { name: "Sign in", exact: true }).click();
     await expect(page.getByRole("button", { name: new RegExp(OWNER.full_name) })).toBeVisible();
   });
@@ -341,6 +365,60 @@ test.describe("signed in", () => {
     expect(saved.taken_at).toBeNull(); // no date in the file: none is invented
     expect(saved.latitude).toBeNull();
     expect(saved.longitude).toBeNull();
+  });
+
+  test("photos without a location are placed one by one, each named, and can be skipped", async ({ page }) => {
+    await page.goto("/collections");
+    await page.getByRole("button", { name: "Upload photos" }).click();
+    await page.locator('input[type="file"]').setInputFiles(["exif-paris.jpg", "arch-landscape.jpg", "scan.tiff"].map((f) => path.join(IMAGES, f)));
+    await expect(page.locator('img[alt="Scan"]')).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByText("2 photos have no location yet")).toBeVisible();
+    await expect(page.getByText("No location", { exact: true })).toHaveCount(2);
+
+    await page.getByRole("button", { name: "Add locations" }).click();
+    const first = page.getByRole("dialog", { name: "Location of Arch landscape" });
+    await expect(first).toContainText("Photo 1 of 2");
+    // It starts where the batch's other photo was taken (Paris).
+    await expect(first).toContainText("Lat: 48.8584, Lng: 2.2945");
+    await first.getByRole("button", { name: "Apply Location" }).click();
+    const second = page.getByRole("dialog", { name: "Location of Scan" });
+    await expect(second).toContainText("Photo 2 of 2");
+    await second.getByRole("button", { name: "Skip" }).click();
+    await expect(second).toHaveCount(0);
+
+    await expect(page.getByText("1 photo has no location yet")).toBeVisible();
+    await expect(page.getByText("No location", { exact: true })).toHaveCount(1);
+    await page.getByRole("button", { name: /Upload All/ }).click();
+    await expect(page.getByRole("heading", { name: "Missing Locations" })).toBeVisible();
+    await page.getByRole("button", { name: "Proceed Anyway" }).click();
+    await expect(page.getByRole("heading", { name: "Upload Photos" })).toBeHidden({ timeout: 30_000 });
+
+    const photos = await ownerPhotos();
+    const arch = photos.find((p) => p.title === "Arch landscape")!;
+    expect(Number(arch.latitude)).toBeCloseTo(48.8584, 3);
+    expect(Number(arch.longitude)).toBeCloseTo(2.2945, 3);
+    expect(photos.find((p) => p.title === "Scan")!.latitude).toBeNull();
+  });
+
+  test("editing a photo has no close button; closing the window asks first and defaults to keeping them", async ({ page }) => {
+    await page.goto("/collections");
+    await page.getByRole("button", { name: "Upload photos" }).click();
+    await page.locator('input[type="file"]').setInputFiles(path.join(IMAGES, "exif-paris.jpg"));
+    await page.locator('img[alt="Exif paris"]').locator("..").click();
+    const upload = page.getByRole("dialog", { name: "Upload photos" });
+    await expect(upload.getByLabel("Title")).toHaveValue("Exif paris");
+    await expect(upload.getByRole("button", { name: "Close" })).toHaveCount(0);
+    await page.keyboard.press("Escape"); // back to all photos, not closed
+    await expect(upload.getByRole("button", { name: "Close" })).toBeVisible();
+
+    await upload.getByRole("button", { name: "Close" }).click();
+    await expect(page.getByRole("heading", { name: "Close without uploading?" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Keep editing" })).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(page.locator('img[alt="Exif paris"]')).toBeVisible();
+    await upload.getByRole("button", { name: "Close" }).click();
+    await page.getByRole("button", { name: "Discard", exact: true }).click();
+    await expect(upload).toHaveCount(0);
   });
 
   test("location is read from WebP, PNG and XMP-only photos", async ({ page }) => {
@@ -1078,20 +1156,17 @@ test.describe("photos, collections and your account", () => {
     await expect(viewer.getByRole("link", { name: "Show on map" })).toHaveCount(0);
     await expect(viewer.getByRole("button", { name: "Full size" })).toHaveCount(0);
 
-    // Hovering the coordinates shows a small map with only this photo on it.
-    const staticMaps: string[] = [];
-    await page.route(/api\.mapbox\.com\/styles\/v1\/mapbox\/[a-z0-9-]+\/static\//, (route) => {
-      staticMaps.push(route.request().url());
-      return route.fulfill({ path: path.join(IMAGES, "arch-landscape.jpg") });
-    });
+    // Hovering the coordinates shows a small map, like the one for choosing a
+    // location, with only this photo on it and a switch to satellite photos.
     const coordinates = viewer.getByRole("button", { name: "38.7223, -9.1393, show on a map" });
     await coordinates.hover();
-    const preview = viewer.getByRole("img", { name: "Map of where Alfama Rooftops was taken" });
+    const preview = viewer.getByRole("group", { name: "Map of where Alfama Rooftops was taken" });
     await expect(preview).toBeVisible();
-    await expect(preview.locator("img")).toHaveCount(2); // the map and this one photo
-    expect(staticMaps[0]).toContain("/static/-9.13930,38.72230,10,0/");
+    await expect(preview.locator(".mapboxgl-marker img")).toHaveCount(1); // this one photo
+    await preview.getByRole("button", { name: "satellite" }).click();
+    await expect(preview.getByRole("button", { name: "satellite" })).toHaveAttribute("aria-pressed", "true");
     await page.mouse.move(5, 5);
-    await expect(preview).toHaveCount(0);
+    await expect(preview).toBeHidden();
     await expect(viewer.getByRole("link", { name: /Download/ })).toHaveAttribute("href", "/api/photos/p01/download");
 
     // Previous photo, then Back closes the viewer instead of leaving the page.
@@ -1177,8 +1252,57 @@ test.describe("photos, collections and your account", () => {
     await expect(bubbles).toHaveCount(2);
     const [a, b] = await Promise.all([bubbles.nth(0).boundingBox(), bubbles.nth(1).boundingBox()]);
     await bubbles.nth(a!.x < b!.x ? 0 : 1).click();
+    // It zooms to just around that group: its photos spread over most of the map.
+    const map = (await page.locator(".mapboxgl-map").boundingBox())!;
+    const spread = async () => {
+      const boxes = await Promise.all(["Harpa", "Reynisfjara", "Akureyri"].map((t) => page.getByRole("button", { name: `Open ${t}` }).boundingBox()));
+      if (boxes.some((box) => !box)) return 0;
+      const xs = boxes.map((box) => box!.x), ys = boxes.map((box) => box!.y);
+      return Math.max((Math.max(...xs) - Math.min(...xs)) / map.width, (Math.max(...ys) - Math.min(...ys)) / map.height);
+    };
+    await expect.poll(spread, { timeout: 10_000 }).toBeGreaterThan(0.35);
     await page.getByRole("button", { name: "Open Harpa" }).click();
     await expect(page).toHaveURL(/\/collections\/iceland\?photo=p04$/);
+  });
+
+  test("pointing at a photo on the map shows its card; Settings choose what the card shows", async ({ page }) => {
+    const pointAtTableMountain = async () => {
+      await page.goto("/");
+      const pin = page.getByRole("button", { name: "Open Table Mountain" });
+      await expect(pin).toBeVisible();
+      await page.waitForTimeout(1500); // the map settles
+      await pin.hover();
+      return pin;
+    };
+    let pin = await pointAtTableMountain();
+    await expect(pin).toContainText("Canon EOS R50");
+    await expect(pin).toContainText("ƒ/8");
+    await expect(pin).not.toContainText("2026"); // the date isn't on the card by default
+
+    await page.goto("/settings#map");
+    const map = page.locator("#map");
+    await map.getByRole("button", { name: "Camera & lens" }).click();
+    await map.getByRole("button", { name: "Date taken" }).click();
+    await expect(map.getByRole("button", { name: "Date taken" })).toHaveAttribute("aria-pressed", "true");
+    await expect(map.getByRole("figure")).toContainText("2024"); // the preview card follows
+    await saved(page);
+    expect((await ownerSettings()).map_card).toEqual(["title", "place", "date", "exposure"]);
+
+    pin = await pointAtTableMountain();
+    await expect(pin).toContainText("2026");
+    await expect(pin).not.toContainText("Canon EOS R50");
+  });
+
+  test("the map switches to satellite photos and remembers it", async ({ page }) => {
+    await page.goto("/");
+    const satellite = page.getByRole("button", { name: "Satellite view" });
+    await expect(satellite).toHaveAttribute("aria-pressed", "false");
+    const tiles = page.waitForRequest(/api\.mapbox\.com\/styles\/v1\/mapbox\/satellite-v9\/tiles\/512\//);
+    await satellite.click();
+    await tiles; // the Static Tiles API, which this Mapbox account can use
+    await expect(satellite).toHaveAttribute("aria-pressed", "true");
+    await page.reload();
+    await expect(page.getByRole("button", { name: "Satellite view" })).toHaveAttribute("aria-pressed", "true");
   });
 
   test("download my data, then delete the account for good", async ({ page }) => {

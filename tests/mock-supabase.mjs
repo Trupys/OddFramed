@@ -57,6 +57,7 @@ function reset() {
       return {
         user_id: u.id, display_name: null, avatar_key: null, theme: "light", font: "signature",
         cameras: distinct("camera"), lenses: distinct("lens"), default_collection: null, strip_location: true,
+        map_card: ["title", "place", "exposure", "camera"],
         updated_at: u.created_at,
       };
     }),
@@ -72,6 +73,16 @@ reset();
 const UNIQUE = { collections: [["user_id", "slug"]], photos: [["r2_key"]], users: [["id"]], signup_ips: [["user_id"]], user_settings: [["user_id"]] };
 
 // ---------------------------------------------------------------- helpers
+// Like the live project's password rule: at least 8 characters, with lower
+// and upper case letters, a number and a symbol. Answers like Supabase does.
+function weakPassword(password) {
+  const reasons = [];
+  if (password.length < 8) reasons.push("length");
+  if (![/[a-z]/, /[A-Z]/, /[0-9]/, /[!@#$%^&*()_+\-=[\]{};'\\:"|<>?,./`~]/].every((rule) => rule.test(password))) reasons.push("characters");
+  if (!reasons.length) return null;
+  return { code: 422, error_code: "weak_password", msg: "Password should contain at least one character of each: abcdefghijklmnopqrstuvwxyz, ABCDEFGHIJKLMNOPQRSTUVWXYZ, 0123456789, !@#$%^&*()_+-=[]{};'\\:\"|<>?,./`~.", weak_password: { reasons } };
+}
+
 function cors(req, res) {
   res.setHeader("access-control-allow-origin", req.headers.origin ?? "*");
   res.setHeader("access-control-allow-credentials", "true");
@@ -256,7 +267,8 @@ async function handleSupabase(req, res) {
     if (req.method === "PUT") {
       const { password } = JSON.parse((await readBody(req)).toString() || "{}");
       if (typeof password === "string") {
-        if (password.length < 6) return send(res, 422, { code: 422, error_code: "weak_password", msg: "Password should be at least 6 characters." });
+        const weak = weakPassword(password);
+        if (weak) return send(res, 422, weak);
         const login = logins.get(user.email) ?? { id: user.id, confirmed: true };
         logins.set(user.email, { ...login, password });
       }
@@ -287,7 +299,8 @@ async function handleSupabase(req, res) {
   if (p === "/auth/v1/signup" && req.method === "POST") {
     const { email, password } = JSON.parse((await readBody(req)).toString() || "{}");
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email ?? "")) return send(res, 400, { code: 400, error_code: "validation_failed", msg: "Unable to validate email address: invalid format" });
-    if ((password ?? "").length < 6) return send(res, 422, { code: 422, error_code: "weak_password", msg: "Password should be at least 6 characters." });
+    const weak = weakPassword(password ?? "");
+    if (weak) return send(res, 422, weak);
     if (logins.has(email) || db.users.some((u) => u.email === email)) {
       // Supabase answers the same as for a new address, so nobody can probe for accounts.
       return send(res, 200, { id: randomUUID(), aud: "authenticated", role: "", email, identities: [], user_metadata: {}, app_metadata: {}, created_at: new Date().toISOString() });

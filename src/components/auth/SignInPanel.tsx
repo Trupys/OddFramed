@@ -17,7 +17,7 @@ const COPY = {
   },
   signup: {
     title: "Create your account",
-    text: "Upload your photos and OddFramed pins each one where it was taken.",
+    text: "Your photos, pinned where you took them.",
     verb: "Sign up",
   },
 } as const;
@@ -82,10 +82,10 @@ export function SignInPanel({
 
   return (
     <div className="w-full max-w-sm">
-      <h1 className="text-3xl sm:text-4xl [@media(max-height:560px)]:text-2xl font-black tracking-tight">{copy.title}</h1>
-      <p className="text-sm text-muted-foreground mt-3 [@media(max-height:560px)]:mt-1.5 leading-relaxed min-h-[2.75rem]">{copy.text}</p>
+      <h1 className="text-3xl sm:text-4xl [@media(min-height:561px)_and_(max-height:700px)]:text-3xl [@media(max-height:560px)]:text-2xl font-black tracking-tight">{copy.title}</h1>
+      <p className="text-sm text-muted-foreground mt-2 [@media(max-height:700px)]:mt-1 leading-relaxed">{copy.text}</p>
 
-      <div role="tablist" aria-label="Sign in or create an account" className="mt-6 [@media(max-height:560px)]:mt-3 grid grid-cols-2 p-1 rounded-full bg-muted/60 border border-border text-xs font-semibold">
+      <div role="tablist" aria-label="Sign in or create an account" className="mt-[clamp(1rem,3dvh,1.5rem)] [@media(max-height:700px)]:mt-3 grid grid-cols-2 p-1 rounded-full bg-muted/60 border border-border text-xs font-semibold">
         {MODES.map((id) => (
           <button
             key={id}
@@ -110,7 +110,7 @@ export function SignInPanel({
         ))}
       </div>
 
-      <div className="mt-5 space-y-2.5" role="tabpanel" id="signin-panel" aria-labelledby={`signin-tab-${mode}`}>
+      <div className="mt-[clamp(0.75rem,2dvh,1.25rem)] space-y-2.5 [@media(max-height:700px)]:space-y-2" role="tabpanel" id="signin-panel" aria-labelledby={`signin-tab-${mode}`}>
         <ProviderButton provider={main} label={`${copy.verb} with ${PROVIDER_LABEL[main]}`} onError={setProviderError} />
         {others.length > 0 && (
           <div className={cn("grid gap-2.5", others.length === 1 ? "grid-cols-1" : others.length % 3 === 0 ? "grid-cols-3" : "grid-cols-2")}>
@@ -121,13 +121,13 @@ export function SignInPanel({
         )}
         {email && (
           <>
-            <div className="flex items-center gap-3 py-1 text-[10px] font-bold uppercase tracking-widest text-muted-foreground" aria-hidden>
+            <div className="flex items-center gap-3 py-1 [@media(max-height:700px)]:py-0 text-[10px] font-bold uppercase tracking-widest text-muted-foreground" aria-hidden>
               <span className="h-px flex-1 bg-border" /> or <span className="h-px flex-1 bg-border" />
             </div>
             <EmailPasswordForm mode={mode} />
           </>
         )}
-        <p className="pt-1 text-[11px] text-muted-foreground text-center">
+        <p className="pt-1 [@media(max-height:700px)]:pt-0 text-[11px] text-muted-foreground text-center">
           {mode === "signin" ? (
             <>
               New here?{" "}
@@ -152,7 +152,7 @@ export function SignInPanel({
       </div>
 
       {/* Left out where it would only fit by scrolling the side-by-side layout (the preview shows the same). */}
-      <ul className="mt-8 pt-6 border-t border-border/60 space-y-3 text-sm [@media(max-height:560px)]:hidden wide:[@media(max-height:940px)]:hidden">
+      <ul className="mt-[clamp(1rem,3dvh,2rem)] pt-[clamp(0.75rem,2.5dvh,1.5rem)] border-t border-border/60 space-y-2.5 text-sm [@media(max-height:560px)]:hidden wide:[@media(max-height:930px)]:hidden">
         {[
           { icon: Globe2, text: "Every photo pinned on a map you can spin and zoom" },
           { icon: Camera, text: "Camera, lens, date and place read from the file" },

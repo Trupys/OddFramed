@@ -3,7 +3,7 @@
 import React, { useState, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { Upload, X, MapPin, Calendar, ChevronLeft, Plus, AlertCircle, Edit2, CheckCircle2, Loader2, Zap, ImagePlus, ShieldCheck, Camera, Info } from "lucide-react";
-import Map from 'react-map-gl/mapbox';
+import Map, { type MapRef } from 'react-map-gl/mapbox';
 import 'mapbox-gl/dist/mapbox-gl.css';
 import { DayPicker } from 'react-day-picker';
 import { format, parseISO } from 'date-fns';
@@ -20,6 +20,8 @@ import { removeLocation } from '@/lib/photo-format';
 import { PricingModal } from '@/components/pricing/PricingModal';
 import { useIsClient } from '@/lib/use-is-client';
 import { useIsDark } from '@/lib/use-theme';
+import { applyMapLook, mapStyle, type MapView } from '@/lib/map-style';
+import { MapViewSwitch } from '@/components/map/MapViewToggle';
 
 type UploadModalProps = {
   isOpen: boolean;
@@ -83,7 +85,9 @@ type UploadItem = {
   previewUrl: string;
   name: string;
   date: string;
+  /** The location as shown and typed ("48.8584, 2.2945"). */
   location: string;
+  /** The location that is saved: set from the photo's GPS, the typed text or the map. */
   coordinates?: { lat: number; lng: number };
   status?: 'pending' | 'uploading' | 'success' | 'error';
   progress?: number;
@@ -99,20 +103,6 @@ type UploadItem = {
   place?: string;
 };
 
-// Helper function to resolve exact coordinates from state or location string
-function getEffectiveCoordinates(item: UploadItem): { lat: number; lng: number } | null {
-  if (item.coordinates && typeof item.coordinates.lat === 'number' && typeof item.coordinates.lng === 'number') {
-    return item.coordinates;
-  }
-  if (item.location) {
-    const parts = item.location.split(',').map(s => parseFloat(s.trim()));
-    if (parts.length === 2 && !isNaN(parts[0]) && !isNaN(parts[1])) {
-      return { lat: parts[0], lng: parts[1] };
-    }
-  }
-  return null;
-}
-
 export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, paymentsEnabled = false, stripLocation = true, collectionTitles = [] }: UploadModalProps) {
   const mounted = useIsClient();
   const [items, setItems] = useState<UploadItem[]>([]);
@@ -124,16 +114,18 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
   const [showDiscardWarning, setShowDiscardWarning] = useState(false);
   const [isCalendarOpen, setIsCalendarOpen] = useState(false);
   const [isUploadingGlobal, setIsUploadingGlobal] = useState(false);
-  const [mapStyle, setMapStyle] = useState('mapbox://styles/mapbox/light-v11');
+  const [mapView, setMapView] = useState<MapView>('map');
+  const miniMapRef = useRef<MapRef>(null);
   const isDark = useIsDark();
   const [isPricingModalOpen, setIsPricingModalOpen] = useState(false);
   /** Files still being read and converted (shown as "Preparing…" tiles). */
   const [preparing, setPreparing] = useState(0);
   /** Collection for every photo in this batch (each can still have its own). */
   const [batchCollection, setBatchCollection] = useState(defaultCollection ?? "");
-  const [isBatchMapOpen, setIsBatchMapOpen] = useState(false);
+  /** Photos being given a location one after another: their ids, which one is open, and the last spot picked. */
+  const [locating, setLocating] = useState<{ ids: string[]; at: number; last?: { lat: number; lng: number } } | null>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
-  useFocusTrap(dialogRef, isOpen && !isPricingModalOpen && !isBatchMapOpen);
+  useFocusTrap(dialogRef, isOpen && !isPricingModalOpen && !locating);
   
   const [viewState, setViewState] = useState({
     longitude: 0,
@@ -258,7 +250,7 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
   };
 
   const handleUploadAttempt = () => {
-    if (items.some(i => !i.location)) {
+    if (missingLocation.length > 0) {
       setShowWarning(true);
     } else {
       executeUpload();
@@ -270,7 +262,7 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
   // photos up to SERVER_UPLOAD_LIMIT.
   const uploadViaServer = (item: UploadItem): Promise<boolean> => {
     return new Promise((resolve) => {
-      const coords = getEffectiveCoordinates(item);
+      const coords = item.coordinates;
       const formData = new FormData();
       formData.append('file', item.file);
       formData.append('title', item.name || item.file.name);
@@ -351,12 +343,12 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
     updateItem(original.id, 'errorMessage', undefined);
     updateItem(original.id, 'progress', 5);
     // A place name for the photo's location ("Glenfinnan, United Kingdom").
-    const where = getEffectiveCoordinates(original);
+    const where = original.coordinates;
     const place = where ? await placeName(where.lat, where.lng) : undefined;
     const item: UploadItem = { ...original, place };
     return new Promise((resolve) => {
       updateItem(item.id, 'progress', 10);
-      const coords = getEffectiveCoordinates(item);
+      const coords = item.coordinates;
 
       // 1. Ask our server for a one-time upload address (checks the plan's limits).
       fetch('/api/upload/presign', {
@@ -509,7 +501,7 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
 
   // Opening a photo centers the mini map on its location (or the world).
   const selectItem = (item: UploadItem) => {
-    const coords = getEffectiveCoordinates(item);
+    const coords = item.coordinates;
     setViewState(coords ? { longitude: coords.lng, latitude: coords.lat, zoom: 4 } : { longitude: 0, latitude: 20, zoom: 1 });
     setSelectedId(item.id);
   };
@@ -519,9 +511,10 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
   useEffect(() => {
     if (!isOpen) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || isUploadingGlobal || isPricingModalOpen || isBatchMapOpen) return;
+      if (event.key !== 'Escape' || isUploadingGlobal || isPricingModalOpen) return;
       event.preventDefault();
-      if (isCalendarOpen) setIsCalendarOpen(false);
+      if (locating) setLocating(null);
+      else if (isCalendarOpen) setIsCalendarOpen(false);
       else if (showWarning) setShowWarning(false);
       else if (showDiscardWarning) setShowDiscardWarning(false);
       else if (selectedId) setSelectedId(null);
@@ -531,7 +524,22 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
     return () => window.removeEventListener('keydown', onKey);
   });
 
-  const missingLocation = items.filter((i) => i.status !== 'success' && !getEffectiveCoordinates(i));
+  const missingLocation = items.filter((i) => i.status !== 'success' && !i.coordinates);
+  const waiting = items.filter((i) => i.status !== 'success').length;
+
+  // Placing the photos without a location, one at a time.
+  const startLocating = () => {
+    setShowWarning(false);
+    setLocating({ ids: missingLocation.map((i) => i.id), at: 0 });
+  };
+  const nextToLocate = (picked?: { lat: number; lng: number }) =>
+    setLocating((current) => {
+      if (!current || current.at + 1 >= current.ids.length) return null;
+      return { ...current, at: current.at + 1, last: picked ?? current.last };
+    });
+  const locatingItem = locating ? items.find((i) => i.id === locating.ids[locating.at]) : undefined;
+  // The map starts at the last spot picked, or where another photo of this batch was taken.
+  const locatingStart = locating?.last ?? items.find((i) => i.coordinates)?.coordinates;
 
   if (!isOpen || !mounted) return null;
 
@@ -539,8 +547,10 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
     <div
       className="fixed inset-0 z-[100] flex items-center justify-center p-4 sm:p-6 bg-background/60 backdrop-blur-sm animate-in fade-in duration-200"
       onMouseDown={(e) => {
-        // A click on the dimmed background closes the window, like Escape.
-        if (e.target === e.currentTarget && !isUploadingGlobal) handleCloseClick();
+        // A click on the dimmed background steps back, like Escape.
+        if (e.target !== e.currentTarget || isUploadingGlobal) return;
+        if (selectedId) setSelectedId(null);
+        else handleCloseClick();
       }}
     >
       <div ref={dialogRef} role="dialog" aria-modal="true" aria-label="Upload photos" className="relative bg-card w-full max-w-4xl max-h-[90dvh] rounded-xl shadow-2xl border border-border flex flex-col overflow-hidden outline-none">
@@ -554,14 +564,14 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
               </div>
               <h3 className="text-2xl font-bold mb-2 tracking-tight">Missing Locations</h3>
               <p className="text-muted-foreground mb-8 leading-relaxed">
-                {missingLocation.length === 1 ? "One photo has" : `${missingLocation.length} photos have`} no location, so {missingLocation.length === 1 ? "it won't" : "they won't"} appear on your map. You can add a location later by editing the photo.
+                {missingLocation.length === 1 ? "One photo has" : `${missingLocation.length} photos have`} no location, so {missingLocation.length === 1 ? "it won't" : "they won't"} appear on your map. You can also add a location later by editing the photo.
               </p>
               <div className="flex gap-4 w-full">
                 <button 
-                  onClick={() => setShowWarning(false)}
+                  onClick={startLocating}
                   className="flex-1 py-2.5 rounded-lg border border-border font-medium text-foreground/75 hover:text-foreground hover:border-foreground/50 transition-colors"
                 >
-                  Go Back
+                  {missingLocation.length === 1 ? "Add location" : "Add locations"}
                 </button>
                 <button 
                   onClick={executeUpload}
@@ -581,22 +591,23 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
               <div className="w-16 h-16 bg-destructive/10 text-destructive rounded-full flex items-center justify-center mb-6">
                 <AlertCircle size={32} />
               </div>
-              <h3 className="text-2xl font-bold mb-2 tracking-tight">Discard Uploads?</h3>
+              <h3 className="text-2xl font-bold mb-2 tracking-tight">Close without uploading?</h3>
               <p className="text-muted-foreground mb-8 leading-relaxed">
-                You have unsaved photos staged for upload. Are you sure you want to discard them?
+                {waiting === 1 ? "1 photo hasn't" : `${waiting} photos haven't`} been uploaded yet. Closing removes {waiting === 1 ? "it" : "them"} and your changes here. The files on your device are not affected.
               </p>
               <div className="flex gap-4 w-full">
                 <button 
+                  autoFocus
                   onClick={() => setShowDiscardWarning(false)}
-                  className="flex-1 py-2.5 rounded-lg border border-border font-medium text-foreground/75 hover:text-foreground hover:border-foreground/50 transition-colors"
+                  className="flex-1 py-2.5 rounded-lg bg-foreground text-background font-medium hover:opacity-90 transition-opacity"
                 >
-                  Cancel
+                  Keep editing
                 </button>
                 <button 
                   onClick={handleForceClose}
-                  className="flex-1 py-2.5 rounded-lg bg-destructive text-destructive-foreground font-medium hover:opacity-90 transition-opacity"
+                  className="flex-1 py-2.5 rounded-lg border border-destructive/40 text-destructive font-medium hover:bg-destructive/10 transition-colors"
                 >
-                  Discard All
+                  Discard
                 </button>
               </div>
             </div>
@@ -611,20 +622,23 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
                 onClick={() => setSelectedId(null)}
                 className="p-1.5 rounded-md transition-colors flex items-center gap-1 text-sm font-medium text-foreground/75 hover:text-foreground"
               >
-                <ChevronLeft size={16} /> Gallery
+                <ChevronLeft size={16} /> All photos
               </button>
             ) : (
               <h2 className="text-lg font-semibold tracking-tight px-2">Upload Photos</h2>
             )}
           </div>
-          <button 
-            disabled={isUploadingGlobal}
-            onClick={handleCloseClick} 
-            aria-label="Close"
-            className="p-1.5 rounded-md transition-colors text-muted-foreground hover:text-foreground disabled:opacity-50"
-          >
-            <X size={18} />
-          </button>
+          {/* Not while editing a photo: there, the way out is back to all photos. */}
+          {!selectedItem && (
+            <button 
+              disabled={isUploadingGlobal}
+              onClick={handleCloseClick} 
+              aria-label="Close"
+              className="p-1.5 rounded-md transition-colors text-muted-foreground hover:text-foreground disabled:opacity-50"
+            >
+              <X size={18} />
+            </button>
+          )}
         </div>
 
         {/* Main Content */}
@@ -795,51 +809,36 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
 
                   {/* Location & Mini Map */}
                   <div className="space-y-3">
-                    <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider flex items-center justify-between">
+                    <label htmlFor="upload-location" className="text-xs font-semibold text-muted-foreground uppercase tracking-wider flex items-center justify-between">
                       Location
-                      {!selectedItem.location && <span className="text-destructive flex items-center gap-1"><AlertCircle size={12}/> Required</span>}
-                      {selectedItem.location && <span className="text-green-600 dark:text-green-400 flex items-center gap-1"><CheckCircle2 size={12}/> Set</span>}
+                      {selectedItem.coordinates
+                        ? <span className="text-green-600 dark:text-green-400 flex items-center gap-1"><CheckCircle2 size={12}/> Set</span>
+                        : <span className="text-destructive flex items-center gap-1"><AlertCircle size={12}/> Not set</span>}
                     </label>
                     
                     <input 
+                      id="upload-location"
                       type="text" 
                       value={selectedItem.location}
                       disabled={isUploadingGlobal}
                       onChange={(e) => {
                         const val = e.target.value;
                         updateItem(selectedItem.id, 'location', val);
-                        
-                        const parts = val.split(',').map(s => s.trim());
-                        if (parts.length === 2) {
-                          const lat = parseFloat(parts[0]);
-                          const lng = parseFloat(parts[1]);
-                          if (!isNaN(lat) && !isNaN(lng) && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180) {
-                            updateItem(selectedItem.id, 'coordinates', { lat, lng });
-                            setViewState(prev => ({ ...prev, latitude: lat, longitude: lng }));
-                          }
-                        }
+                        // The typed text decides: anything but valid coordinates means no location.
+                        const [lat, lng, extra] = val.split(',').map(s => parseFloat(s.trim()));
+                        const valid = extra === undefined && Math.abs(lat) <= 90 && Math.abs(lng) <= 180;
+                        updateItem(selectedItem.id, 'coordinates', valid ? { lat, lng } : undefined);
+                        if (valid) setViewState(prev => ({ ...prev, latitude: lat, longitude: lng }));
                       }}
                       className="w-full bg-transparent border-b border-border px-0 py-2 outline-none focus:border-foreground transition-colors text-base disabled:opacity-50" 
                       placeholder="e.g. 35.6895, 139.6917"
                     />
 
                     <div className="w-full h-48 rounded-lg overflow-hidden border border-border shadow-inner relative group bg-muted/20">
-                      <div className="absolute top-2 right-2 z-10 flex bg-background/90 backdrop-blur-md rounded-md p-0.5 border border-border shadow-sm">
-                        <button 
-                          onClick={(e) => { e.preventDefault(); setMapStyle('mapbox://styles/mapbox/light-v11'); }}
-                          className={`px-2 py-1 text-[10px] font-bold rounded transition-colors ${mapStyle.includes('light') ? 'bg-foreground text-background' : 'text-muted-foreground hover:text-foreground'}`}
-                        >
-                          MAP
-                        </button>
-                        <button 
-                          onClick={(e) => { e.preventDefault(); setMapStyle('mapbox://styles/mapbox/satellite-v9'); }}
-                          className={`px-2 py-1 text-[10px] font-bold rounded transition-colors ${mapStyle.includes('satellite') ? 'bg-foreground text-background' : 'text-muted-foreground hover:text-foreground'}`}
-                        >
-                          SATELLITE
-                        </button>
-                      </div>
+                      <MapViewSwitch view={mapView} onChange={setMapView} className="absolute top-2 right-2" />
 
                       <Map
+                        ref={miniMapRef}
                         {...viewState}
                         onMove={evt => setViewState(evt.viewState)}
                         onMoveEnd={evt => {
@@ -851,17 +850,16 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
                           updateItem(selectedItem.id, 'coordinates', { lat, lng });
                           updateItem(selectedItem.id, 'location', `${lat.toFixed(4)}, ${lng.toFixed(4)}`);
                         }}
-                        mapStyle={isDark && mapStyle.includes('light') ? 'mapbox://styles/mapbox/dark-v11' : mapStyle}
+                        mapStyle={mapStyle(mapView, isDark)}
+                        styleDiffing={false}
                         mapboxAccessToken={process.env.NEXT_PUBLIC_MAPBOX_TOKEN}
                         renderWorldCopies={false}
                         projection="mercator"
-                        onLoad={(e) => {
-                          const map = e.target;
-                          map.getStyle()?.layers.forEach((l) => {
-                            const isClutter = l.id.includes('label') || l.id.includes('road') || l.id.includes('poi');
-                            if (isClutter) map.setLayoutProperty(l.id, 'visibility', 'none');
-                          });
+                        onStyleData={() => {
+                          const map = miniMapRef.current?.getMap();
+                          if (map) applyMapLook(map, isDark);
                         }}
+                        onLoad={(e) => applyMapLook(e.target, isDark)}
                       />
                       
                       {/* Fixed Center Pin Overlay */}
@@ -869,6 +867,7 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
                         <MapPin size={28} fill="currentColor" stroke="white" strokeWidth={1.5} />
                       </div>
                     </div>
+                    <p className="text-[11px] text-muted-foreground">Type coordinates, or move the map until the pin is on the spot.</p>
                   </div>
                 </div>
               </div>
@@ -877,8 +876,8 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
             // Minimal Dense Gallery
             <div className="p-4 sm:p-6">
               {!isUploadingGlobal && (
-                <div className="flex flex-col sm:flex-row sm:items-end gap-3 sm:gap-5 mb-4">
-                  <div className="flex-1 min-w-0 space-y-1">
+                <>
+                  <div className="space-y-1 mb-4">
                     <label htmlFor="upload-batch-collection" className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
                       Collection
                     </label>
@@ -894,21 +893,30 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
                     />
                   </div>
                   {missingLocation.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => setIsBatchMapOpen(true)}
-                      className="self-start sm:self-auto inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full border border-border bg-card text-xs font-semibold hover:border-foreground/50 transition-colors whitespace-nowrap"
-                    >
-                      <MapPin size={13} className="text-destructive" aria-hidden />
-                      {missingLocation.length === 1 ? "Set the missing location" : `Set location for ${missingLocation.length} photos`}
-                    </button>
+                    <div className="mb-4 flex flex-col sm:flex-row sm:items-center gap-2.5 sm:gap-4 rounded-lg border border-border bg-muted/40 p-3">
+                      <p className="flex-1 flex items-start gap-2 text-xs text-muted-foreground leading-relaxed">
+                        <MapPin size={14} className="shrink-0 mt-0.5 text-destructive" aria-hidden />
+                        <span>
+                          {missingLocation.length === 1 ? "1 photo has" : `${missingLocation.length} photos have`} no location yet, so{" "}
+                          {missingLocation.length === 1 ? "it won't" : "they won't"} show on your map. Place {missingLocation.length === 1 ? "it" : "them one by one"} on the map.
+                        </span>
+                      </p>
+                      <button
+                        type="button"
+                        onClick={startLocating}
+                        className="self-start sm:self-auto shrink-0 inline-flex items-center gap-1.5 h-8 px-3.5 rounded-full bg-foreground text-background text-xs font-semibold hover:opacity-90 transition-opacity whitespace-nowrap"
+                      >
+                        <MapPin size={13} aria-hidden />
+                        {missingLocation.length === 1 ? "Add location" : "Add locations"}
+                      </button>
+                    </div>
                   )}
-                </div>
+                </>
               )}
               <p className="text-xs text-muted-foreground mb-3">
                 {isUploadingGlobal
                   ? 'Uploading… you can keep this window open or wait for it to finish.'
-                  : 'Select a photo to change its title, date or location, or to give it its own collection.'}
+                  : 'Select a photo to change its details.'}
               </p>
               <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 gap-3 auto-rows-max">
                 {items.map(item => (
@@ -966,16 +974,16 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
                       </div>
                     )}
 
-                    {/* Location Warning */}
-                    {item.status === 'pending' && !item.location && (
-                      <div className="absolute top-1.5 left-1.5 text-destructive bg-background shadow-sm rounded-full p-0.5" title="Location missing">
-                        <AlertCircle size={14} />
-                      </div>
+                    {/* No location yet */}
+                    {item.status === 'pending' && !item.coordinates && (
+                      <span className="absolute bottom-1.5 left-1.5 inline-flex items-center gap-0.5 whitespace-nowrap rounded-full bg-background/90 px-1.5 py-0.5 text-[9px] font-semibold text-destructive shadow-sm">
+                        <MapPin size={9} className="max-[400px]:hidden" aria-hidden /> No location
+                      </span>
                     )}
 
                     {/* Small RAW preview, etc. */}
                     {item.status === 'pending' && item.note && (
-                      <div className="absolute bottom-1.5 left-1.5 text-foreground bg-background shadow-sm rounded-full p-0.5" title={item.note}>
+                      <div className="absolute top-1.5 left-1.5 text-foreground bg-background shadow-sm rounded-full p-0.5" title={item.note}>
                         <Info size={14} aria-label={item.note} />
                       </div>
                     )}
@@ -1033,14 +1041,7 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
           <div className="p-4 border-t border-border flex items-center justify-between gap-3 bg-muted/10 shrink-0">
             <div className="min-w-0 text-xs font-medium px-1 flex flex-col sm:flex-row sm:gap-4 gap-0.5">
               {!selectedItem ? (
-                <>
-                  <span className="text-foreground whitespace-nowrap">{items.length} photo{items.length !== 1 ? 's' : ''}</span>
-                  {missingLocation.length > 0 && (
-                    <span className="text-destructive flex items-center gap-1 whitespace-nowrap">
-                      <AlertCircle size={12}/> {missingLocation.length} without location
-                    </span>
-                  )}
-                </>
+                <span className="text-foreground whitespace-nowrap">{items.length} photo{items.length !== 1 ? 's' : ''}</span>
               ) : (
                 <span className="text-muted-foreground truncate">Editing {selectedItem.name || 'photo'}</span>
               )}
@@ -1064,7 +1065,7 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
                       <span aria-hidden>
                         {items.some((i) => i.status === 'error') && items.every((i) => i.status !== 'pending')
                           ? 'Try again'
-                          : `Upload ${items.filter((i) => i.status !== 'success').length} photo${items.filter((i) => i.status !== 'success').length === 1 ? '' : 's'}`}
+                          : `Upload ${waiting} photo${waiting === 1 ? '' : 's'}`}
                       </span>
                     </>
                   )}
@@ -1102,19 +1103,22 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
         onClose={() => setIsPricingModalOpen(false)}
         paymentsEnabled={paymentsEnabled}
       />
-      {/* One location for every photo that doesn't have one yet */}
-      <MapPickerModal
-        isOpen={isBatchMapOpen}
-        onClose={() => setIsBatchMapOpen(false)}
-        onSelectLocation={(lat, lng) => {
-          const without = new Set(missingLocation.map((i) => i.id));
-          setItems((prev) =>
-            prev.map((i) =>
-              without.has(i.id) ? { ...i, coordinates: { lat, lng }, location: `${lat.toFixed(4)}, ${lng.toFixed(4)}` } : i,
-            ),
-          );
-        }}
-      />
+      {/* The photos without a location, placed one after another (each can be skipped) */}
+      {locating && locatingItem && (
+        <MapPickerModal
+          isOpen
+          initialLat={locatingStart?.lat}
+          initialLng={locatingStart?.lng}
+          photo={{ src: locatingItem.previewUrl, title: locatingItem.name }}
+          step={{ index: locating.at, total: locating.ids.length, onSkip: () => nextToLocate() }}
+          onClose={() => setLocating(null)}
+          onSelectLocation={(lat, lng) => {
+            updateItem(locatingItem.id, 'coordinates', { lat, lng });
+            updateItem(locatingItem.id, 'location', `${lat.toFixed(4)}, ${lng.toFixed(4)}`);
+            nextToLocate({ lat, lng });
+          }}
+        />
+      )}
     </div>,
     document.body
   );

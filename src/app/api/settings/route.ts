@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { errorMessage, getRequestUser, jsonError, readJson } from '@/lib/api';
 import { saveSettings, toSettings, type SettingsRow } from '@/lib/settings';
-import { DISPLAY_NAME_MAX, FONT_IDS, MAX_CAMERAS, MAX_LENSES, THEMES, uniqueGear } from '@/lib/settings-shared';
+import { DISPLAY_NAME_MAX, FONT_IDS, MAP_CARD_IDS, MAX_CAMERAS, MAX_LENSES, THEMES, cleanCardFields, uniqueGear } from '@/lib/settings-shared';
 import { slugify } from '@/lib/slug';
 
 const schema = z
@@ -14,6 +14,7 @@ const schema = z
     lenses: z.array(z.string()).max(MAX_LENSES * 2),
     defaultCollection: z.string().max(120).nullable(),
     stripLocation: z.boolean(),
+    mapCard: z.array(z.enum(MAP_CARD_IDS as [string, ...string[]])).max(MAP_CARD_IDS.length),
   })
   .partial()
   .strict();
@@ -42,6 +43,7 @@ export async function PATCH(req: NextRequest) {
       changes.default_collection = input.defaultCollection ? slugify(input.defaultCollection) : null;
     }
     if (input.stripLocation !== undefined) changes.strip_location = input.stripLocation;
+    if (input.mapCard !== undefined) changes.map_card = cleanCardFields(input.mapCard);
     if (Object.keys(changes).length === 0) return jsonError(400, 'Nothing to save');
 
     const row = await saveSettings(supabase, user.id, changes);

@@ -24,9 +24,12 @@ import {
   DISPLAY_NAME_MAX,
   FONTS,
   GEAR_NAME_MAX,
+  MAP_CARD_FIELDS,
+  MAP_CARD_IDS,
   MAX_CAMERAS,
   MAX_LENSES,
   type FontChoice,
+  type MapCardField,
   type Theme,
   type UserSettings,
 } from "@/lib/settings-shared";
@@ -34,6 +37,8 @@ import { applyFont, applyTheme } from "@/lib/use-theme";
 import { openPricingWindow } from "@/lib/ui-events";
 import { cn } from "@/lib/utils";
 import { SectionNav } from "@/components/settings/SectionNav";
+import { PhotoCard } from "@/components/map/PhotoCard";
+import { PREVIEW_PHOTOS } from "@/components/auth/AppPreview";
 import { authErrorMessage, MIN_PASSWORD, PasswordInput, passwordProblem } from "@/components/auth/EmailPasswordForm";
 
 type Status = { kind: "idle" } | { kind: "saving" } | { kind: "saved" } | { kind: "error"; message: string };
@@ -228,26 +233,39 @@ export function SettingsClient({
     savedTimer.current = setTimeout(() => setStatus({ kind: "idle" }), 2000);
   };
 
+  // Saves go out one at a time, in order, so quick changes can't overtake each
+  // other; only the newest one's answer is shown.
+  const saveQueue = useRef<Promise<unknown>>(Promise.resolve());
+  const lastSave = useRef(0);
+
   /** Saves some settings; on failure, puts the previous values back. */
-  const save = async (changes: Partial<Omit<UserSettings, "avatarUrl">>, previous: UserSettings) => {
+  const save = (changes: Partial<Omit<UserSettings, "avatarUrl">>, previous: UserSettings) => {
+    const ticket = ++lastSave.current;
     setStatus({ kind: "saving" });
-    try {
-      const res = await fetch("/api/settings", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(changes),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error || "Settings couldn't be saved.");
-      setSettings(data.settings);
-      showSaved();
-      router.refresh(); // header, theme and upload window pick up the change
-      return true;
-    } catch (err) {
-      setSettings(previous);
-      setStatus({ kind: "error", message: err instanceof Error ? err.message : "Settings couldn't be saved." });
-      return false;
-    }
+    const run = async () => {
+      try {
+        const res = await fetch("/api/settings", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(changes),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || "Settings couldn't be saved.");
+        if (ticket === lastSave.current) {
+          setSettings(data.settings);
+          showSaved();
+          router.refresh(); // header, theme and upload window pick up the change
+        }
+        return true;
+      } catch (err) {
+        if (ticket === lastSave.current) setSettings(previous);
+        setStatus({ kind: "error", message: err instanceof Error ? err.message : "Settings couldn't be saved." });
+        return false;
+      }
+    };
+    const result = saveQueue.current.then(run);
+    saveQueue.current = result;
+    return result;
   };
 
   const update = (changes: Partial<Omit<UserSettings, "avatarUrl">>) => {
@@ -268,6 +286,11 @@ export function SettingsClient({
     const before = settings.font;
     applyFont(font);
     if (!(await update({ font }))) applyFont(before);
+  };
+
+  const toggleCardField = (field: MapCardField) => {
+    const on = settings.mapCard.includes(field);
+    void update({ mapCard: MAP_CARD_IDS.filter((id) => (id === field ? !on : settings.mapCard.includes(id))) });
   };
 
   const saveName = () => {
@@ -332,8 +355,8 @@ export function SettingsClient({
   const photoLimit = getPhotoLimit(account.plan);
 
   return (
-    <div className="max-w-3xl lg:max-w-5xl mx-auto px-4 md:px-8">
-      <div className="lg:grid lg:grid-cols-[10rem_minmax(0,1fr)] lg:gap-12">
+    <div className="max-w-3xl md:max-w-4xl lg:max-w-5xl mx-auto px-4 md:px-8">
+      <div className="md:grid md:grid-cols-[2rem_minmax(0,1fr)] md:gap-8 lg:grid-cols-[11rem_minmax(0,1fr)] lg:gap-12">
         <SectionNav />
         <div className="space-y-6">
           {!ready && (
@@ -470,6 +493,38 @@ export function SettingsClient({
                   );
                 })}
               </div>
+            </div>
+          </Section>
+
+          <Section id="map" title="Map" description="What the card shows when you point at a photo on your map.">
+            <div className="grid gap-6 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-start">
+              <div>
+                <span className={LABEL} id="map-card-label">Photo card shows</span>
+                <div role="group" aria-labelledby="map-card-label" className="flex flex-wrap gap-2">
+                  {MAP_CARD_FIELDS.map(({ id, label }) => {
+                    const on = settings.mapCard.includes(id);
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        aria-pressed={on}
+                        onClick={() => toggleCardField(id)}
+                        className={cn(
+                          "inline-flex items-center gap-1.5 h-8 px-3 rounded-full border text-xs font-semibold transition-colors",
+                          on ? "border-foreground text-foreground" : "border-border text-muted-foreground hover:text-foreground hover:border-foreground/50",
+                        )}
+                      >
+                        {on ? <Check size={12} aria-hidden /> : <Plus size={12} aria-hidden />} {label}
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className="text-[11px] text-muted-foreground mt-2">The photo itself always shows. Details a photo doesn&apos;t have are left out.</p>
+              </div>
+              <figure className="flex flex-col items-center gap-2">
+                <PhotoCard photo={PREVIEW_PHOTOS[0].card} fields={settings.mapCard} className="shadow-md" />
+                <figcaption className="text-[10px] text-muted-foreground">Preview</figcaption>
+              </figure>
             </div>
           </Section>
 
@@ -686,7 +741,7 @@ function PasswordRow({ email, resetting, onSaved }: { email: string; resetting: 
                 setError(null);
               }}
             />
-            <p className="text-[11px] text-muted-foreground mt-1.5">At least {MIN_PASSWORD} characters.</p>
+            <p className="text-[11px] text-muted-foreground mt-1.5">At least {MIN_PASSWORD} characters, with upper and lower case letters, a number and a symbol.</p>
           </div>
           <div className="flex gap-2">
             <button type="submit" className={cn(BUTTON, "h-10")} disabled={busy}>

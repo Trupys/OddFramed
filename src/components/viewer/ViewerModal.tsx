@@ -12,7 +12,7 @@ import { formatBytes } from "@/lib/constants";
 import { CollectionOption, ImageData } from "@/types";
 import { validatePhotoInput } from "@/lib/validations/photo";
 import { DEFAULT_COLLECTION_SLUG, isDefaultCollection, slugify, titleFromSlug } from "@/lib/slug";
-import { imageSrcSet, imageUrl } from "@/lib/images";
+import { imageSrcSet, imageUrl, previewSrc } from "@/lib/images";
 import { MapPickerModal } from "./MapPickerModal";
 
 interface ViewerModalProps {
@@ -562,7 +562,7 @@ export function ViewerModal({ image, isOpen, collections, gear, position, onClos
                         {image.location ? (
                           <>
                             {image.place && <span className="block break-words">{image.place}</span>}
-                            <LocationPreview image={image} location={image.location} />
+                            <LocationPreview key={image.id} image={image} location={image.location} />
                           </>
                         ) : (
                           "Not set"
@@ -922,6 +922,7 @@ export function ViewerModal({ image, isOpen, collections, gear, position, onClos
             isOpen={isMapPickerOpen}
             initialLat={formData.latitude ? parseFloat(formData.latitude) : undefined}
             initialLng={formData.longitude ? parseFloat(formData.longitude) : undefined}
+            photo={{ src: previewSrc(image, 120, 120), title: formData.title || image.title }}
             onClose={() => setIsMapPickerOpen(false)}
             onSelectLocation={(lat, lng) => {
               setFormData((prev) => ({

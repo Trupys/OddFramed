@@ -1,46 +1,59 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import Map, { Marker, type MapRef } from "react-map-gl/mapbox";
+import "mapbox-gl/dist/mapbox-gl.css";
 import { MapPin } from "lucide-react";
 import { previewSrc } from "@/lib/images";
+import { applyMapLook, mapStyle, type MapView } from "@/lib/map-style";
+import { useIsDark } from "@/lib/use-theme";
 import { cn } from "@/lib/utils";
+import { MapViewSwitch } from "@/components/map/MapViewToggle";
 import type { ImageData } from "@/types";
 
-const WIDTH = 224;
-const HEIGHT = 144;
-/** Room the preview needs; it opens above the coordinates unless there's more room below. */
+const WIDTH = 288;
+const HEIGHT = 192;
+/** Room the map needs; it opens above the coordinates unless there's more room below. */
 const ROOM = HEIGHT + 24;
-
-/** A still map of the spot from Mapbox's Static Images API (no map library to load). */
-function staticMapUrl({ lat, lng }: { lat: number; lng: number }, dark: boolean, token: string): string {
-  const style = dark ? "dark-v11" : "light-v11";
-  return `https://api.mapbox.com/styles/v1/mapbox/${style}/static/${lng.toFixed(5)},${lat.toFixed(5)},10,0/${WIDTH}x${HEIGHT}@2x?access_token=${encodeURIComponent(token)}`;
-}
+/** The photo's surroundings, a little wider than a town. */
+const ZOOM = 8;
 
 /**
- * The photo's coordinates. Hovering them (or focusing with the keyboard, or
- * tapping on a touch screen) shows a small map with only this photo on it.
+ * The photo's coordinates. Pointing at them (or focusing them with the
+ * keyboard, or tapping on a touch screen) opens a small map, like the one for
+ * choosing a location, with only this photo on it. The map is made the first
+ * time and then kept, so it opens instantly after that.
  */
 export function LocationPreview({ image, location }: { image: ImageData; location: { lat: number; lng: number } }) {
   const token = process.env.NEXT_PUBLIC_MAPBOX_TOKEN;
   const [open, setOpen] = useState(false);
+  const [made, setMade] = useState(false);
   const [below, setBelow] = useState(false);
-  const [dark, setDark] = useState(false);
-  const wrapRef = useRef<HTMLSpanElement>(null);
+  const [view, setView] = useState<MapView>("map");
+  const isDark = useIsDark();
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const mapRef = useRef<MapRef>(null);
   const pointerType = useRef("mouse");
+  const closeTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
 
   const show = () => {
+    clearTimeout(closeTimer.current);
     const wrap = wrapRef.current;
     const panel = wrap?.closest("[data-viewer-details]");
-    if (wrap && panel) {
+    if (wrap && panel && !open) {
       const spot = wrap.getBoundingClientRect();
       const box = panel.getBoundingClientRect();
       const above = spot.top - box.top;
       setBelow(above < ROOM && box.bottom - spot.bottom > above);
     }
-    setDark(document.documentElement.classList.contains("dark"));
+    setMade(true);
     setOpen(true);
   };
+  // A short delay, so crossing the gap to the map doesn't close it.
+  const hideSoon = () => {
+    closeTimer.current = setTimeout(() => setOpen(false), 150);
+  };
+  useEffect(() => () => clearTimeout(closeTimer.current), []);
 
   // A tap anywhere else closes it on touch screens.
   useEffect(() => {
@@ -56,11 +69,14 @@ export function LocationPreview({ image, location }: { image: ImageData; locatio
   if (!token) return <span className="tabular-nums">{coordinates}</span>;
 
   return (
-    <span
+    <div
       ref={wrapRef}
       className="relative inline-block"
       onPointerEnter={(e) => e.pointerType === "mouse" && show()}
-      onPointerLeave={(e) => e.pointerType === "mouse" && setOpen(false)}
+      onPointerLeave={(e) => e.pointerType === "mouse" && hideSoon()}
+      onBlur={(e) => {
+        if (!wrapRef.current?.contains(e.relatedTarget as Node)) setOpen(false);
+      }}
     >
       <button
         type="button"
@@ -75,29 +91,48 @@ export function LocationPreview({ image, location }: { image: ImageData; locatio
           else show();
         }}
         onFocus={(e) => e.currentTarget.matches(":focus-visible") && show()}
-        onBlur={() => setOpen(false)}
         className="inline-flex items-center gap-1 text-[11px] font-semibold tabular-nums text-sky-700 dark:text-sky-300 underline decoration-dotted decoration-sky-700/40 dark:decoration-sky-300/40 underline-offset-4 cursor-help"
       >
         <MapPin size={11} aria-hidden /> {coordinates}
       </button>
-      {open && (
-        <span
-          role="img"
+      {made && (
+        // The padding bridges the gap to the coordinates, so the pointer can move onto the map.
+        <div
+          role="group"
           aria-label={`Map of where ${image.title || "this photo"} was taken`}
           className={cn(
-            "absolute right-0 z-20 block overflow-hidden rounded-xl border border-border bg-muted shadow-2xl animate-in fade-in zoom-in-95 duration-150",
-            below ? "top-full mt-2 origin-top-right" : "bottom-full mb-2 origin-bottom-right",
+            "absolute right-0 z-20 transition-opacity duration-150",
+            below ? "top-full pt-2" : "bottom-full pb-2",
+            open ? "opacity-100" : "invisible opacity-0",
           )}
-          style={{ width: WIDTH, height: HEIGHT }}
         >
-          {/* eslint-disable-next-line @next/next/no-img-element -- a Mapbox static image */}
-          <img src={staticMapUrl(location, dark, token)} alt="" width={WIDTH} height={HEIGHT} className="block h-full w-full" />
-          <span className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 h-10 w-10 overflow-hidden rounded-lg border-2 border-white bg-muted shadow-md">
-            {/* eslint-disable-next-line @next/next/no-img-element -- resized by Cloudflare, see lib/images.ts */}
-            <img src={previewSrc(image, 120, 120)} alt="" className="h-full w-full object-cover" />
-          </span>
-        </span>
+          <div className="relative overflow-hidden rounded-xl border border-border bg-muted shadow-2xl" style={{ width: WIDTH, height: HEIGHT }}>
+            <Map
+              ref={mapRef}
+              initialViewState={{ longitude: location.lng, latitude: location.lat, zoom: ZOOM }}
+              mapStyle={mapStyle(view, isDark)}
+              styleDiffing={false}
+              mapboxAccessToken={token}
+              projection="mercator"
+              renderWorldCopies={false}
+              style={{ width: "100%", height: "100%" }}
+              onStyleData={() => {
+                const map = mapRef.current?.getMap();
+                if (map) applyMapLook(map, isDark);
+              }}
+              onLoad={(e) => applyMapLook(e.target, isDark)}
+            >
+              <Marker longitude={location.lng} latitude={location.lat} anchor="center">
+                <span className="block size-10 overflow-hidden rounded-lg border-2 border-white bg-muted shadow-md">
+                  {/* eslint-disable-next-line @next/next/no-img-element -- resized by Cloudflare, see lib/images.ts */}
+                  <img src={previewSrc(image, 120, 120)} alt="" className="h-full w-full object-cover" />
+                </span>
+              </Marker>
+            </Map>
+            <MapViewSwitch view={view} onChange={setView} className="absolute top-2 right-2" />
+          </div>
+        </div>
       )}
-    </span>
+    </div>
   );
 }

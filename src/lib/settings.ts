@@ -9,6 +9,7 @@ import {
   MAX_CAMERAS,
   MAX_LENSES,
   THEMES,
+  cleanCardFields,
   cleanGearName,
   uniqueGear,
   type FontChoice,
@@ -16,7 +17,7 @@ import {
   type UserSettings,
 } from "@/lib/settings-shared";
 
-/** Row of public.user_settings (supabase/migrations/20261204000000_user_settings.sql). */
+/** Row of public.user_settings (supabase/migrations/20261204000000_user_settings.sql, map_card from 20261207000000_map_card.sql). */
 export interface SettingsRow {
   user_id: string;
   display_name: string | null;
@@ -27,6 +28,8 @@ export interface SettingsRow {
   lenses: string[] | null;
   default_collection: string | null;
   strip_location: boolean | null;
+  /** Missing until the map_card migration has been run. */
+  map_card?: string[] | null;
 }
 
 /** True when the settings table doesn't exist yet (migration not run). */
@@ -56,6 +59,7 @@ export function toSettings(row: SettingsRow | null): UserSettings {
     lenses: uniqueGear(row.lenses ?? [], MAX_LENSES),
     defaultCollection: row.default_collection || null,
     stripLocation: row.strip_location ?? DEFAULT_SETTINGS.stripLocation,
+    mapCard: cleanCardFields(row.map_card) ?? DEFAULT_SETTINGS.mapCard,
   };
 }
 
@@ -90,6 +94,8 @@ export async function saveSettings(supabase: SupabaseClient, userId: string, cha
     .single();
   if (error) {
     if (isMissingSettingsTable(error)) throw new Error("Settings can't be saved yet: the database update for settings hasn't been run.");
+    // A column the database doesn't have yet (a newer migration not run).
+    if (error.code === "PGRST204") throw new Error("This setting can't be saved yet: its database update hasn't been run.");
     throw new Error(`Could not save settings: ${error.message}`);
   }
   return data as SettingsRow;

@@ -12,6 +12,22 @@ export const FONTS = [
 export type FontChoice = (typeof FONTS)[number]["id"];
 export const FONT_IDS = FONTS.map((f) => f.id) as FontChoice[];
 
+/** What the photo card on the map can show (Settings -> Map); the photo itself always shows. */
+export const MAP_CARD_FIELDS = [
+  { id: "title", label: "Title" },
+  { id: "place", label: "Place" },
+  { id: "date", label: "Date taken" },
+  { id: "exposure", label: "Aperture, shutter & ISO" },
+  { id: "camera", label: "Camera & lens" },
+] as const;
+export type MapCardField = (typeof MAP_CARD_FIELDS)[number]["id"];
+export const MAP_CARD_IDS = MAP_CARD_FIELDS.map((f) => f.id) as MapCardField[];
+
+/** The known fields in a list, once each and in the order above (null if it isn't a list). */
+export function cleanCardFields(value: unknown): MapCardField[] | null {
+  return Array.isArray(value) ? MAP_CARD_IDS.filter((id) => value.includes(id)) : null;
+}
+
 export interface UserSettings {
   displayName: string | null;
   /** Public URL of the custom profile photo, if one was uploaded. */
@@ -24,6 +40,8 @@ export interface UserSettings {
   defaultCollection: string | null;
   /** Remove GPS from the stored photo files (the map location is kept). */
   stripLocation: boolean;
+  /** What the photo card on the map shows. */
+  mapCard: MapCardField[];
 }
 
 export const DEFAULT_SETTINGS: UserSettings = {
@@ -35,6 +53,7 @@ export const DEFAULT_SETTINGS: UserSettings = {
   lenses: [],
   defaultCollection: null,
   stripLocation: true,
+  mapCard: ["title", "place", "exposure", "camera"],
 };
 
 export const GEAR_NAME_MAX = 80;

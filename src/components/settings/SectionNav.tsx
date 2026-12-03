@@ -1,17 +1,17 @@
 "use client";
 
 import { useEffect, useState, type MouseEvent } from "react";
+import { Camera, CreditCard, Map as MapIcon, Palette, Upload, User, type LucideIcon } from "lucide-react";
+import { cn } from "@/lib/utils";
 
-const SETTINGS_SECTIONS = [
-  { id: "profile", label: "Profile" },
-  { id: "appearance", label: "Appearance" },
-  { id: "camera-bag", label: "Camera bag" },
-  { id: "uploads", label: "Uploads" },
-  { id: "account", label: "Plan & account" },
-] as const;
-
-const DOT =
-  "relative z-10 h-[11px] w-[11px] shrink-0 rounded-full border-2 border-border bg-background transition-colors duration-300 group-hover:border-foreground/50 group-aria-[current]:border-foreground group-aria-[current]:bg-foreground";
+const SETTINGS_SECTIONS: { id: string; label: string; icon: LucideIcon }[] = [
+  { id: "profile", label: "Profile", icon: User },
+  { id: "appearance", label: "Appearance", icon: Palette },
+  { id: "map", label: "Map", icon: MapIcon },
+  { id: "camera-bag", label: "Camera bag", icon: Camera },
+  { id: "uploads", label: "Uploads", icon: Upload },
+  { id: "account", label: "Plan & account", icon: CreditCard },
+];
 
 /** The section being read: the last one whose top has passed a line a third of the way down the screen. */
 function useActiveSection(): number {
@@ -45,11 +45,30 @@ function useActiveSection(): number {
   return active;
 }
 
+/** A section's icon on the line: filled for the one being read, outlined in black for those above it. */
+function Node({ icon: Icon, index, active }: { icon: LucideIcon; index: number; active: number }) {
+  return (
+    <span
+      aria-hidden
+      className={cn(
+        "relative z-10 flex size-7 shrink-0 items-center justify-center rounded-full border-2 transition-colors duration-300",
+        index === active
+          ? "border-foreground bg-foreground text-background"
+          : index < active
+            ? "border-foreground bg-background text-foreground"
+            : "border-border bg-background text-muted-foreground group-hover:border-foreground/50 group-hover:text-foreground",
+      )}
+    >
+      <Icon size={13} strokeWidth={2.25} />
+    </span>
+  );
+}
+
 /**
- * The Settings sections as dots on a line, with the one being read
- * highlighted. On large screens a list on the left that stays in view while
- * the page scrolls; on smaller ones a row above the sections. Clicking glides
- * to that section.
+ * The Settings sections as icons on a line, filled up to the one being read.
+ * From tablets up, a column on the left that stays in view while the page
+ * scrolls (labels beside the icons on large screens); on phones, a row above
+ * the sections. Clicking glides to that section.
  */
 export function SectionNav() {
   const active = useActiveSection();
@@ -63,29 +82,30 @@ export function SectionNav() {
     window.history.replaceState(window.history.state, "", `#${id}`);
   };
 
-  const link = (id: string, index: number) => ({
+  const link = (id: string, label: string, index: number) => ({
     href: `#${id}`,
+    title: label,
     "aria-current": index === active ? ("location" as const) : undefined,
     onClick: (event: MouseEvent<HTMLAnchorElement>) => go(event, id),
   });
 
   return (
     <div>
-      <nav aria-label="Settings sections" className="lg:hidden mb-6">
-        <ol className="relative grid grid-cols-5">
-          <span aria-hidden className="absolute top-[5px] left-[10%] right-[10%] h-px bg-border" />
+      <nav aria-label="Settings sections" className="md:hidden mb-6">
+        <ol className="relative grid grid-cols-6">
+          <span aria-hidden className="absolute top-[13px] left-[calc(100%/12)] right-[calc(100%/12)] h-0.5 rounded-full bg-border" />
           <span
             aria-hidden
-            className="absolute top-[5px] left-[10%] h-px bg-foreground transition-[width] duration-300"
-            style={{ width: `${active * 20}%` }}
+            className="absolute top-[13px] left-[calc(100%/12)] h-0.5 rounded-full bg-foreground transition-[width] duration-300"
+            style={{ width: `calc(100% / 6 * ${active})` }}
           />
-          {SETTINGS_SECTIONS.map(({ id, label }, index) => (
+          {SETTINGS_SECTIONS.map(({ id, label, icon }, index) => (
             <li key={id} className="min-w-0">
               <a
-                {...link(id, index)}
+                {...link(id, label, index)}
                 className="group flex flex-col items-center gap-1.5 text-center text-[10px] leading-tight font-semibold text-muted-foreground hover:text-foreground aria-[current]:text-foreground transition-colors"
               >
-                <span aria-hidden className={DOT} />
+                <Node icon={icon} index={index} active={active} />
                 <span className="text-balance">{label}</span>
               </a>
             </li>
@@ -95,23 +115,26 @@ export function SectionNav() {
 
       {/* Fixed rather than sticky: the page's body is its own scroll box, which
           stops sticky elements. With no left/right set, it keeps its place in
-          the left column. */}
-      <nav aria-label="Settings sections" className="hidden lg:block fixed top-[calc(var(--header-h)+3.75rem)] w-40">
+          the left column. --step is the height of one section's row. */}
+      <nav
+        aria-label="Settings sections"
+        className="hidden md:block fixed top-[calc(var(--header-h)+3.375rem)] w-8 lg:w-44 [--step:3rem] [@media(max-height:500px)]:top-[calc(var(--header-h)+1rem)] [@media(max-height:500px)]:[--step:2.25rem]"
+      >
         <ol className="relative">
-          <span aria-hidden className="absolute left-[5px] top-4 bottom-4 w-px bg-border" />
+          <span aria-hidden className="absolute left-[13px] top-[calc(var(--step)/2)] bottom-[calc(var(--step)/2)] w-0.5 rounded-full bg-border" />
           <span
             aria-hidden
-            className="absolute left-[5px] top-4 w-px bg-foreground transition-[height] duration-300"
-            style={{ height: `${active * 2}rem` }}
+            className="absolute left-[13px] top-[calc(var(--step)/2)] w-0.5 rounded-full bg-foreground transition-[height] duration-300"
+            style={{ height: `calc(var(--step) * ${active})` }}
           />
-          {SETTINGS_SECTIONS.map(({ id, label }, index) => (
+          {SETTINGS_SECTIONS.map(({ id, label, icon }, index) => (
             <li key={id}>
               <a
-                {...link(id, index)}
-                className="group flex items-center gap-3 h-8 text-xs font-semibold whitespace-nowrap text-muted-foreground hover:text-foreground aria-[current]:text-foreground transition-colors"
+                {...link(id, label, index)}
+                className="group flex items-center gap-3 h-(--step) text-xs font-semibold whitespace-nowrap text-muted-foreground hover:text-foreground aria-[current]:text-foreground transition-colors"
               >
-                <span aria-hidden className={DOT} />
-                {label}
+                <Node icon={icon} index={index} active={active} />
+                <span className="sr-only lg:not-sr-only">{label}</span>
               </a>
             </li>
           ))}

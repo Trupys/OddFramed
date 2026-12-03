@@ -20,7 +20,10 @@ const SUBMIT =
 const LINK = "text-xs font-semibold text-muted-foreground hover:text-foreground transition-colors";
 
 /** A friendly sentence for Supabase's auth errors. */
-export function authErrorMessage(error: { code?: string; status?: number; message: string }): string {
+export function authErrorMessage(error: { code?: string; status?: number; message: string; reasons?: string[] }): string {
+  if (error.code === "weak_password" && error.reasons?.includes("pwned")) {
+    return "This password has appeared in a data leak, so it isn't safe. Please choose another one.";
+  }
   switch (error.code) {
     case "invalid_credentials":
       return "Wrong email or password.";
@@ -30,6 +33,7 @@ export function authErrorMessage(error: { code?: string; status?: number; messag
     case "email_exists":
       return "There's already an account with this email. Sign in instead.";
     case "weak_password":
+      return `Use at least ${MIN_PASSWORD} characters, with upper and lower case letters, a number and a special character.`;
     case "same_password":
       return error.message;
     case "signup_disabled":
@@ -41,11 +45,28 @@ export function authErrorMessage(error: { code?: string; status?: number; messag
   return "Something went wrong. Please try again.";
 }
 
-/** Same length rules as Supabase, checked before sending. */
+/**
+ * Supabase's password rule for this project (Authentication -> Providers ->
+ * Email): lower and upper case letters, a number and one of its symbols.
+ */
+const CHARACTER_RULES = [
+  { pattern: /[a-z]/, needs: "a lowercase letter" },
+  { pattern: /[A-Z]/, needs: "an uppercase letter" },
+  { pattern: /[0-9]/, needs: "a number" },
+  { pattern: /[!@#$%^&*()_+\-=[\]{};'\\:"|<>?,./`~]/, needs: "a special character (like ! ? # or %)" },
+];
+
+/** "a, b and c" */
+const listed = (items: string[]) => (items.length > 1 ? `${items.slice(0, -1).join(", ")} and ${items.at(-1)}` : items[0]);
+
+/** For a new password: what it still needs under Supabase's rules, or null if it's fine. */
 export function passwordProblem(password: string): string | null {
-  if (password.length < MIN_PASSWORD) return `Use at least ${MIN_PASSWORD} characters.`;
   if (new TextEncoder().encode(password).length > MAX_PASSWORD) return `Use at most ${MAX_PASSWORD} characters.`;
-  return null;
+  const missing = CHARACTER_RULES.filter((rule) => !rule.pattern.test(password)).map((rule) => rule.needs);
+  if (password.length < MIN_PASSWORD) {
+    return `Use at least ${MIN_PASSWORD} characters${missing.length ? `, including ${listed(missing)}` : ""}.`;
+  }
+  return missing.length ? `Your password needs ${listed(missing)}.` : null;
 }
 
 export function PasswordInput({

@@ -127,7 +127,7 @@ export function ProviderButton({
         "w-full flex items-center justify-center bg-background text-foreground/85 hover:text-foreground border border-border hover:border-foreground/50 transition-colors duration-300 disabled:opacity-50 cursor-pointer",
         compact
           ? "gap-2 h-11 px-3 rounded-xl text-sm font-semibold shadow-sm"
-          : "gap-3 py-3.5 px-4 sm:px-6 rounded-xl font-bold shadow-md",
+          : "gap-3 py-3.5 [@media(max-height:700px)]:py-3 px-4 sm:px-6 rounded-xl font-bold shadow-md",
       )}
     >
       {loading ? <Loader2 className="animate-spin" size={compact ? 18 : 20} /> : <ProviderIcon provider={provider} size={compact ? 18 : 22} />}
