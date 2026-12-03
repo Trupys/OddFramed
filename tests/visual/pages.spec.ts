@@ -21,6 +21,12 @@ async function waitForMap(page: Page) {
   await page.waitForTimeout(2500); // tiles, globe projection, marker placement
 }
 
+test("privacy page", async ({ page }) => {
+  await page.goto("/privacy");
+  await settle(page);
+  await expect(page).toHaveScreenshot("privacy.png", { fullPage: true });
+});
+
 test("logged out: home shows the sign-in card over the map", async ({ page }) => {
   await page.goto("/");
   await expect(page.getByRole("button", { name: /with Google/ })).toBeVisible();
@@ -58,7 +64,7 @@ test.describe("logged in", () => {
     await page.goto("/collections/lisbon");
     await settle(page);
     await page.getByRole("button", { name: /Test User/ }).click();
-    await expect(page.getByText("11 / 20 photos")).toBeVisible();
+    await expect(page.getByText("11 / 50 photos")).toBeVisible();
     await page.waitForTimeout(400);
     await expect(page).toHaveScreenshot("profile-menu.png");
   });
@@ -67,7 +73,8 @@ test.describe("logged in", () => {
     await page.goto("/collections/lisbon");
     await settle(page);
     await page.getByRole("button", { name: "Upload photos" }).click();
-    await expect(page.getByText("Drop photos here")).toBeVisible();
+    // "Drop photos here" with a mouse, "Add your photos" on touch screens.
+    await expect(page.getByRole("button", { name: "Choose photos to upload" })).toBeVisible();
     await page.waitForTimeout(400);
     await expect(page).toHaveScreenshot("upload-modal.png");
   });
@@ -123,12 +130,13 @@ test.describe("logged in", () => {
     await page.locator('[id="p01"]').click();
     await expect(page.getByRole("heading", { name: "Alfama Rooftops" })).toBeVisible();
     await page.waitForTimeout(1000);
-    await expect(page).toHaveScreenshot("viewer-alfama.png");
+    // "Taken" includes the time, shown in the computer's time zone.
+    await expect(page).toHaveScreenshot("viewer-alfama.png", { mask: [page.locator("[data-taken]")] });
 
     await page.getByRole("button", { name: /Edit Parameters/ }).click();
     await expect(page.getByText("Edit Photo Parameters")).toBeVisible();
     await page.waitForTimeout(400);
-    // The pre-fix code filled "Date Taken" with today's date; mask it.
-    await expect(page).toHaveScreenshot("viewer-edit.png", { mask: [page.locator('input[type="date"]')] });
+    // The date and time are shown in the computer's time zone; mask them.
+    await expect(page).toHaveScreenshot("viewer-edit.png", { mask: [page.locator('input[type="datetime-local"]')] });
   });
 });

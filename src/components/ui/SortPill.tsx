@@ -18,7 +18,7 @@ interface SortPillProps<T extends string> {
 export function SortPill<T extends string>({ value, options, onChange, label = "Sort" }: SortPillProps<T>) {
   const current = options.find((o) => o.value === value) ?? options[0];
   return (
-    <div className="relative inline-flex items-center gap-1.5 bg-card/60 border border-border/60 rounded-md pl-2.5 pr-7 py-1.5 text-xs text-muted-foreground hover:text-foreground hover:border-border transition-colors shadow-sm cursor-pointer focus-within:ring-2 focus-within:ring-foreground/20">
+    <div className="relative inline-flex items-center gap-1.5 border border-border/60 rounded-md pl-2.5 pr-7 py-1.5 text-xs text-muted-foreground hover:text-foreground hover:border-border transition-colors cursor-pointer focus-within:ring-2 focus-within:ring-foreground/20">
       <ArrowUpDown size={12} aria-hidden />
       <span className="font-medium text-[11px]" aria-hidden>{label}:</span>
       <span className="text-[11px] font-semibold text-foreground whitespace-nowrap" aria-hidden>

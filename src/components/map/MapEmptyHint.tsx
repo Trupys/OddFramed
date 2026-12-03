@@ -26,7 +26,7 @@ export function MapEmptyHint({ hasPhotos }: { hasPhotos: boolean }) {
         {!hasPhotos && (
           <button
             onClick={openUploadWindow}
-            className="shrink-0 px-5 py-2.5 border border-border/80 text-foreground bg-card hover:bg-muted/60 hover:border-foreground/60 transition-all rounded-full text-xs font-bold uppercase tracking-widest flex items-center gap-2 shadow-sm"
+            className="shrink-0 px-5 py-2.5 border border-border/80 text-foreground/75 bg-card hover:text-foreground hover:border-foreground/60 transition-colors rounded-full text-xs font-bold uppercase tracking-widest flex items-center gap-2 shadow-sm"
           >
             <Upload size={14} strokeWidth={2.5} /> Upload photos
           </button>

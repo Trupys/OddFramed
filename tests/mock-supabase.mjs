@@ -29,6 +29,8 @@ export const TOKENS = {
 // ---------------------------------------------------------------- state
 let db;
 let objects; // R2: "bucket/key" -> { body, contentType }
+let logins;
+let emails;
 
 function reset() {
   const photos = fixtures.photos.map(({ image, ...row }) => ({
@@ -47,7 +49,6 @@ function reset() {
     collections: fixtures.collections.map((c) => ({ user_id: OWNER_ID, ...c })),
     photos,
     signup_ips: [],
-    magic_links: [],
     // Like the settings migration: existing users start with the cameras and
     // lenses of their photos.
     user_settings: users.map((u) => {
@@ -61,6 +62,10 @@ function reset() {
     }),
   };
   objects = new Map();
+  // Email-and-password logins (email -> { id, password, confirmed }) and the
+  // auth emails "sent", so tests can check them. Not tables, so not in REST.
+  logins = new Map();
+  emails = [];
 }
 reset();
 
@@ -104,6 +109,29 @@ function userFromRequest(req) {
     }
   }
   return id ? db.users.find((u) => u.id === id) ?? null : null;
+}
+
+/** A new login, with its profile row (like the on_auth_user_created trigger). */
+function newUser(id, email, fullName) {
+  const now = new Date().toISOString();
+  const user = { id, email, full_name: fullName, avatar_url: null, plan: "free", storage_used: 0, stripe_customer_id: null, stripe_subscription_id: null, free_uploads_blocked: false, created_at: now, updated_at: now };
+  db.users.push(user);
+  return user;
+}
+
+/** A signed-in session for a user, with an unsigned test JWT as its token. */
+function session(user) {
+  const b64 = (v) => Buffer.from(JSON.stringify(v)).toString("base64url");
+  const exp = Math.floor(Date.now() / 1000) + 3600;
+  const claims = { sub: user.id, role: "authenticated", aud: "authenticated", exp, email: user.email, user_metadata: { full_name: user.full_name, avatar_url: user.avatar_url } };
+  return {
+    access_token: `${b64({ alg: "HS256", typ: "JWT" })}.${b64(claims)}.test`,
+    token_type: "bearer",
+    expires_in: 3600,
+    expires_at: exp,
+    refresh_token: `refresh-${user.id}`,
+    user: authUser(user),
+  };
 }
 
 function authUser(u) {
@@ -208,7 +236,7 @@ async function handleSupabase(req, res) {
 
   if (p === "/health") return send(res, 200, { ok: true });
   if (p === "/__reset" && req.method === "POST") { reset(); return send(res, 200, { ok: true }); }
-  if (p === "/__state") return send(res, 200, { ...db, objects: [...objects.keys()] });
+  if (p === "/__state") return send(res, 200, { ...db, objects: [...objects.keys()], emails });
   if (p === "/__seed" && req.method === "POST") {
     const { table, rows } = JSON.parse((await readBody(req)).toString() || "{}");
     db[table].push(...rows);
@@ -225,20 +253,71 @@ async function handleSupabase(req, res) {
   if (p === "/auth/v1/user") {
     const user = userFromRequest(req);
     if (!user) return send(res, 401, { code: 401, error_code: "bad_jwt", msg: "invalid JWT: token is missing or invalid" });
+    if (req.method === "PUT") {
+      const { password } = JSON.parse((await readBody(req)).toString() || "{}");
+      if (typeof password === "string") {
+        if (password.length < 6) return send(res, 422, { code: 422, error_code: "weak_password", msg: "Password should be at least 6 characters." });
+        const login = logins.get(user.email) ?? { id: user.id, confirmed: true };
+        logins.set(user.email, { ...login, password });
+      }
+    }
     return send(res, 200, authUser(user));
   }
   if (p === "/auth/v1/logout") return send(res, 204);
+
+  // Admin: delete a login. Like the database cascade, removes the profile,
+  // photos, collections, settings and sign-up record with it.
+  const adminUser = p.match(/^\/auth\/v1\/admin\/users\/([0-9a-f-]{36})$/);
+  if (adminUser && (req.method === "GET" || req.method === "DELETE")) {
+    if (req.headers.authorization !== "Bearer test-service-role-key") return send(res, 403, { code: 403, msg: "not admin" });
+    const id = adminUser[1];
+    const found = db.users.find((u) => u.id === id);
+    if (!found) return send(res, 404, { code: 404, error_code: "user_not_found", msg: "User not found" });
+    if (req.method === "GET") return send(res, 200, authUser(found));
+    db.users = db.users.filter((u) => u.id !== id);
+    for (const table of ["photos", "collections", "user_settings", "signup_ips"]) db[table] = db[table].filter((row) => row.user_id !== id);
+    return send(res, 200, {});
+  }
 
   // Sign-in methods switched on (the sign-in screen shows a button for each).
   if (p === "/auth/v1/settings") {
     return send(res, 200, { external: { google: true, apple: true, github: true, email: true, phone: false }, disable_signup: false, mailer_autoconfirm: false });
   }
-  // "Email me a link": remember who asked, so tests can check it.
-  if (p === "/auth/v1/otp" && req.method === "POST") {
+  // Email and password, with email confirmation on (like the live project).
+  if (p === "/auth/v1/signup" && req.method === "POST") {
+    const { email, password } = JSON.parse((await readBody(req)).toString() || "{}");
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email ?? "")) return send(res, 400, { code: 400, error_code: "validation_failed", msg: "Unable to validate email address: invalid format" });
+    if ((password ?? "").length < 6) return send(res, 422, { code: 422, error_code: "weak_password", msg: "Password should be at least 6 characters." });
+    if (logins.has(email) || db.users.some((u) => u.email === email)) {
+      // Supabase answers the same as for a new address, so nobody can probe for accounts.
+      return send(res, 200, { id: randomUUID(), aud: "authenticated", role: "", email, identities: [], user_metadata: {}, app_metadata: {}, created_at: new Date().toISOString() });
+    }
+    const user = newUser(randomUUID(), email, null);
+    logins.set(email, { id: user.id, password, confirmed: false });
+    emails.push({ type: "signup", email, redirect_to: url.searchParams.get("redirect_to"), token_hash: randomUUID() });
+    return send(res, 200, { ...authUser(user), identities: [{ provider: "email" }] });
+  }
+  if (p === "/auth/v1/token" && url.searchParams.get("grant_type") === "password") {
+    const { email, password } = JSON.parse((await readBody(req)).toString() || "{}");
+    const login = logins.get(email);
+    if (!login || login.password !== password) return send(res, 400, { code: 400, error_code: "invalid_credentials", msg: "Invalid login credentials" });
+    if (!login.confirmed) return send(res, 400, { code: 400, error_code: "email_not_confirmed", msg: "Email not confirmed" });
+    return send(res, 200, session(db.users.find((u) => u.id === login.id)));
+  }
+  if ((p === "/auth/v1/recover" || p === "/auth/v1/resend") && req.method === "POST") {
     const body = JSON.parse((await readBody(req)).toString() || "{}");
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(body.email ?? "")) return send(res, 400, { code: 400, error_code: "validation_failed", msg: "invalid email" });
-    db.magic_links.push({ email: body.email, redirect_to: url.searchParams.get("redirect_to") });
+    emails.push({ type: p.endsWith("recover") ? "recovery" : body.type, email: body.email, redirect_to: url.searchParams.get("redirect_to"), token_hash: randomUUID() });
     return send(res, 200, {});
+  }
+  // The link in one of those emails (as a token_hash link to /auth/callback).
+  if (p === "/auth/v1/verify" && req.method === "POST") {
+    const { token_hash, type } = JSON.parse((await readBody(req)).toString() || "{}");
+    const sent = emails.find((e) => e.token_hash === token_hash && (e.type === type || (e.type === "signup" && type === "email")));
+    const user = sent && db.users.find((u) => u.email === sent.email);
+    if (!user) return send(res, 403, { code: 403, error_code: "otp_expired", msg: "Email link is invalid or has expired" });
+    const login = logins.get(user.email);
+    if (login) login.confirmed = true;
+    return send(res, 200, session(user));
   }
 
   // Google sign-in finishing: "newuser-<n>" codes create a brand-new account
@@ -248,22 +327,8 @@ async function handleSupabase(req, res) {
     const match = /^newuser-(\d{1,6})$/.exec(auth_code ?? "");
     if (!code_verifier || !match) return send(res, 400, { code: 400, error_code: "bad_code_verifier", msg: "invalid flow state" });
     const id = `33333333-3333-4333-8333-${match[1].padStart(12, "0")}`;
-    let user = db.users.find((u) => u.id === id);
-    if (!user) {
-      const now = new Date().toISOString();
-      user = { id, email: `newuser${match[1]}@example.com`, full_name: `New User ${match[1]}`, avatar_url: null, plan: "free", storage_used: 0, stripe_customer_id: null, stripe_subscription_id: null, free_uploads_blocked: false, created_at: now, updated_at: now };
-      db.users.push(user);
-    }
-    const b64 = (v) => Buffer.from(JSON.stringify(v)).toString("base64url");
-    const exp = Math.floor(Date.now() / 1000) + 3600;
-    return send(res, 200, {
-      access_token: `${b64({ alg: "HS256", typ: "JWT" })}.${b64({ sub: id, role: "authenticated", aud: "authenticated", exp, email: user.email, user_metadata: { full_name: user.full_name, avatar_url: user.avatar_url } })}.test`,
-      token_type: "bearer",
-      expires_in: 3600,
-      expires_at: exp,
-      refresh_token: `refresh-${id}`,
-      user: authUser(user),
-    });
+    const user = db.users.find((u) => u.id === id) ?? newUser(id, `newuser${match[1]}@example.com`, `New User ${match[1]}`);
+    return send(res, 200, session(user));
   }
   if (p.startsWith("/auth/v1/")) return send(res, 400, { code: 400, error_code: "not_supported_in_mock", msg: "not supported by the mock" });
 
@@ -351,6 +416,30 @@ async function handleS3(req, res) {
   const xmlError = (status, code) =>
     send(res, status, `<?xml version="1.0" encoding="UTF-8"?><Error><Code>${code}</Code></Error>`, { "content-type": "application/xml" });
 
+  // Bucket-level requests come as /<bucket> or /<bucket>/.
+  const bucket = key.replace(/\/+$/, "");
+  // ListObjectsV2: GET /<bucket>?list-type=2&prefix=...
+  if (req.method === "GET" && url.searchParams.get("list-type") === "2") {
+    const prefix = `${bucket}/${url.searchParams.get("prefix") ?? ""}`;
+    const found = [...objects.entries()].filter(([k]) => k.startsWith(prefix));
+    const contents = found
+      .map(([k, o]) => `<Contents><Key>${escapeXml(k.slice(bucket.length + 1))}</Key><Size>${o.body.length}</Size></Contents>`)
+      .join("");
+    return send(
+      res,
+      200,
+      `<?xml version="1.0" encoding="UTF-8"?><ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Name>${escapeXml(bucket)}</Name><Prefix>${escapeXml(url.searchParams.get("prefix") ?? "")}</Prefix><KeyCount>${found.length}</KeyCount><MaxKeys>1000</MaxKeys><IsTruncated>false</IsTruncated>${contents}</ListBucketResult>`,
+      { "content-type": "application/xml" },
+    );
+  }
+  // DeleteObjects: POST /<bucket>?delete with <Delete><Object><Key>…</Key></Object>…</Delete>
+  if (req.method === "POST" && url.searchParams.has("delete")) {
+    const body = (await readBody(req)).toString();
+    const keys = [...body.matchAll(/<Key>([\s\S]*?)<\/Key>/g)].map((m) => unescapeXml(m[1]));
+    for (const k of keys) objects.delete(`${bucket}/${k}`);
+    return send(res, 200, `<?xml version="1.0" encoding="UTF-8"?><DeleteResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"></DeleteResult>`, { "content-type": "application/xml" });
+  }
+
   if (req.method === "PUT" && req.headers["x-amz-copy-source"]) {
     const source = decodeURIComponent(String(req.headers["x-amz-copy-source"]).replace(/^\//, ""));
     const original = objects.get(source);
@@ -377,6 +466,13 @@ async function handleS3(req, res) {
     return send(res, 204);
   }
   return xmlError(405, "MethodNotAllowed");
+}
+
+function escapeXml(text) {
+  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+function unescapeXml(text) {
+  return text.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, "&");
 }
 
 function serve(handler) {

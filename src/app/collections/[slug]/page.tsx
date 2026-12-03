@@ -10,6 +10,7 @@ interface CollectionPageProps {
   }>;
   searchParams: Promise<{
     sort?: string | string[];
+    photo?: string | string[];
   }>;
 }
 
@@ -18,22 +19,26 @@ const SORTS: PhotoSort[] = ["newest", "oldest", "title", "camera"];
 export async function generateMetadata({ params }: CollectionPageProps) {
   const { slug } = await params;
   const user = await getSessionUser();
-  if (!user) return { title: "OddFramed" };
+  if (!user) return {};
   const { collections } = await getGalleryData(user.id);
   const collection = collections.find((c) => c.slug === slug);
-  if (!collection) return { title: "Collection Not Found" };
+  if (!collection) return { title: "Not found" };
 
   return {
-    title: `${collection.title} | OddFramed`,
+    title: collection.title,
     description: collection.description,
   };
 }
 
 export default async function CollectionDetailPage({ params, searchParams }: CollectionPageProps) {
   const { slug } = await params;
-  const { sort } = await searchParams;
+  const { sort, photo } = await searchParams;
   const user = await getSessionUser();
-  if (!user) redirect("/");
+  if (!user) {
+    // Sign in first, then come back here (and to the photo, if a link named one).
+    const here = `/collections/${encodeURIComponent(slug)}${typeof photo === "string" ? `?photo=${encodeURIComponent(photo)}` : ""}`;
+    redirect(`/?next=${encodeURIComponent(here)}`);
+  }
 
   const [{ collections }, settings] = await Promise.all([getGalleryData(user.id), getUserSettings(user.id)]);
   const collection = collections.find((c) => c.slug === slug);

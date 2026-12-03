@@ -47,9 +47,10 @@ export function CreateCollectionCard() {
   };
 
   return (
-    <div className="relative aspect-square w-full flex items-center justify-center">
+    <div className="relative aspect-square w-full flex flex-col items-center justify-center">
       {!isOpen ? (
-        /* Subtle button blending in seamlessly with the site */
+        <>
+        {/* No fill of its own: it blends in with the page */}
         <button
           onClick={() => {
             setErrorMsg(null);
@@ -58,10 +59,15 @@ export function CreateCollectionCard() {
           }}
           aria-label="New collection"
           title="New collection"
-          className="h-14 w-14 sm:h-16 sm:w-16 border border-border/80 text-foreground/70 hover:text-foreground bg-card/30 hover:bg-muted/50 hover:border-foreground/60 transition-all rounded-full flex items-center justify-center shadow-sm cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground/30"
+          className="h-14 w-14 sm:h-16 sm:w-16 border border-border/80 text-foreground/70 hover:text-foreground hover:border-foreground/60 transition-colors rounded-full flex items-center justify-center cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground/30"
         >
           <Plus size={24} strokeWidth={2} aria-hidden />
         </button>
+        {/* Touch screens have no hover tooltip, so the + gets a quiet caption there. */}
+        <span className="hidden pointer-coarse:block mt-2.5 text-[10px] font-bold uppercase tracking-widest text-muted-foreground" aria-hidden>
+          New collection
+        </span>
+        </>
       ) : (
         /* Inline Modal Box */
         <div className="w-full max-w-xs border border-border rounded-xl p-5 bg-card shadow-2xl animate-in fade-in zoom-in-95 text-center">
@@ -84,22 +90,22 @@ export function CreateCollectionCard() {
                 if (e.key === "Escape") setIsOpen(false);
               }}
               placeholder="e.g. Architecture 2026"
+              maxLength={50}
               className={`w-full px-3 py-2 text-sm border rounded-md bg-transparent outline-none text-center ${
                 errorMsg ? 'border-destructive text-destructive' : 'border-border focus:border-foreground'
               }`}
             />
 
-            {errorMsg && (
-              <p className="text-xs text-destructive font-medium">
-                {errorMsg}
-              </p>
-            )}
+            <div className="flex justify-between gap-2 -mt-1">
+              <p className="text-xs text-destructive font-medium text-left">{errorMsg}</p>
+              <span className="text-[10px] text-muted-foreground tabular-nums shrink-0">{titleInput.length}/50</span>
+            </div>
 
             <div className="flex gap-2 pt-1">
               <button
                 disabled={isSubmitting}
                 onClick={() => setIsOpen(false)}
-                className="flex-1 py-1.5 text-xs font-semibold border border-border rounded-md hover:bg-muted transition-colors disabled:opacity-50"
+                className="flex-1 py-1.5 text-xs font-semibold border border-border rounded-md text-foreground/75 hover:text-foreground hover:border-foreground/50 transition-colors disabled:opacity-50"
               >
                 Cancel
               </button>

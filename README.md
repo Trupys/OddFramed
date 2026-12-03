@@ -37,21 +37,25 @@ Moving the project to a folder outside iCloud (e.g. `~/Projects`) avoids it enti
 |---|---|
 | `/` | Map of every photo with coordinates. Nearby photos are clustered. |
 | `/collections` | One card per collection that has photos |
-| `/collections/[slug]` | Masonry gallery with a full-screen viewer and camera details |
+| `/collections/[slug]` | Gallery with search, camera/lens filters and a full-screen viewer (details, download, and a small map of where the photo was taken when you hover its coordinates). `?photo=<id>` opens one photo |
+| `/settings` | Profile, appearance, camera bag, uploads, plan, data download and account deletion |
+| `/privacy`, `/terms` | Public pages, linked from the footer and the sign-in screen |
 
-- Sign-in is Google via Supabase Auth. Each user sees only their own photos, collections and limits.
+- Sign-in uses every method switched on in Supabase Auth (Google and others, see below). Each user sees only their own photos, collections and limits. Protected pages send signed-out visitors to `/?next=<page>`, and `/auth/callback` returns them there after signing in.
 - `src/lib/gallery-provider.ts` and `src/lib/account.ts` read data for pages; the API routes in `src/app/api/` handle uploads (to Cloudflare R2), edits, deletes, collection renames and Stripe checkout.
 - Pages are rendered per request, so new uploads appear immediately.
 - Plan limits (photos and storage) are checked by the app and enforced again by the database.
 - `src/lib/images.ts` requests smaller versions of photos through Cloudflare Image Transformations, once `NEXT_PUBLIC_IMAGE_RESIZE_HOST` is set.
 - Settings (`/settings`): profile photo and display name, light/dark/system theme, site font, camera bag (cameras and lenses offered in the photo editor, filled automatically from uploads), default collection for uploads, and removing the GPS location from uploaded files (on by default; the map location is still saved).
-- Photo formats: JPEG, PNG, WebP, AVIF and GIF are uploaded as they are. HEIC/HEIF, TIFF, JPEG XL, BMP and camera RAW files (DNG, CR2, CR3, NEF, ARW, RAF, ORF, RW2, PEF and more) are converted to a high-quality JPEG in the browser first (`src/lib/photo-prepare.ts`): RAW files use the camera's own embedded preview. Location, date and camera data are read from EXIF, Canon CR3 blocks or XMP (`src/lib/exif.ts`, `src/lib/photo-format.ts`). The original RAW/HEIC file is not stored.
+- Photo formats: JPEG, PNG, WebP, AVIF and GIF are uploaded as they are. HEIC/HEIF, TIFF, JPEG XL, BMP and camera RAW files (DNG, CR2, CR3, NEF, ARW, RAF, ORF, RW2, PEF and more) are converted to a high-quality JPEG in the browser first (`src/lib/photo-prepare.ts`): RAW files use the camera's own embedded preview. Location, date and camera data are read from EXIF, Canon CR3 blocks or XMP (`src/lib/exif.ts`, `src/lib/photo-format.ts`). The original RAW/HEIC file is not stored; camera details are written back into the converted JPEG. Some old RAW files (e.g. Canon CRW) only hold a small preview: the upload window says so.
+- Every upload also stores an 800 px preview next to the photo (`<key>.thumb.jpg`, column `thumb_key`), used by grids, cards and map pins until Cloudflare resizing is switched on. Place names ("Glenfinnan, United Kingdom") are looked up from the location with Mapbox (`src/lib/geocode.ts`).
+- Photos uploaded without a collection go to **Unsorted** (`unsorted`; older photos used `new-collection`).
 
 ## Database
 
 Tables read by the site:
 
-- **`photos`**: `id`, `title`, `description`, `public_url`, `latitude`, `longitude`, `collection_slug`, `camera`, `lens`, `aperture`, `shutter_speed`, `iso`, `taken_at`, `created_at`, plus `user_id`, `file_name`, `file_size`, `r2_key`, and optionally `width` and `height`.
+- **`photos`**: `id`, `title`, `description`, `public_url`, `latitude`, `longitude`, `collection_slug`, `camera`, `lens`, `aperture`, `shutter_speed`, `iso`, `taken_at`, `created_at`, plus `user_id`, `file_name`, `file_size`, `r2_key`, and optionally `width`, `height`, `focal_length`, `exposure_bias`, `place` and `thumb_key` (the site keeps working without the optional columns).
 - **`collections`**: `id`, `slug`, `title`, `description`, `user_id`, `created_at`.
 
 Schema changes live in `supabase/migrations/`. To apply one, paste it into Supabase → SQL Editor, or use the Supabase CLI.
@@ -83,9 +87,10 @@ Vercel builds from `main`. Set the variables from `.env.example` in the Vercel p
 Things that live outside the code. Do them in this order.
 
 **Supabase**
-1. SQL Editor → run each file in `supabase/migrations/` that hasn't been run yet, oldest first. `20261202…_security_and_quotas.sql` closes serious security holes, so it is required. `20261204…_user_settings.sql` is needed for the Settings page (until then settings show defaults and can't be saved).
+1. SQL Editor → run each file in `supabase/migrations/` that hasn't been run yet, oldest first. `20261202…_security_and_quotas.sql` closes serious security holes, so it is required. `20261204…_user_settings.sql` is needed for the Settings page (until then settings show defaults and can't be saved). `20261205…_photo_details.sql` adds focal length, exposure, place names and small previews, and renames "New Collection" to "Unsorted". `20261206…_plan_limits.sql` sets the plan limits (free 500 MB / 50 photos, Pro 25 GB / 2,500, Ultra 150 GB / 15,000); until it runs, the database still stops free accounts at 20 photos.
 2. Authentication → URL Configuration → add `https://www.oddframed.com/auth/callback` (and `http://localhost:3000/auth/callback` for development) to the redirect URLs.
-3. Project Settings → API → copy the `service_role` key into `SUPABASE_SERVICE_ROLE_KEY` on Vercel. It is secret: never put it in `NEXT_PUBLIC_…` variables.
+3. Project Settings → API → copy the `service_role` key into `SUPABASE_SERVICE_ROLE_KEY` on Vercel. It is secret: never put it in `NEXT_PUBLIC_…` variables. Account deletion (Settings → Delete account) needs it.
+4. Google's consent screen shows your Supabase address (`…supabase.co`) unless you brand it: Google Cloud Console → Google Auth Platform → Branding → app name "OddFramed", logo, home page `https://www.oddframed.com`, privacy policy `https://www.oddframed.com/privacy`, terms `https://www.oddframed.com/terms`, and add `oddframed.com` under authorised domains; then submit for verification. To show `oddframed.com` instead of the Supabase address everywhere, Supabase → Project Settings → Custom Domains (paid add-on) can serve auth from e.g. `auth.oddframed.com`.
 
 **Cloudflare**
 1. R2 → `photo-storage` → Settings → Object lifecycle rules → add a rule: prefix `uploads/`, delete objects after 1 day. This removes uploads that were started but never finished, so they can't be used as free storage.
@@ -95,7 +100,7 @@ Things that live outside the code. Do them in this order.
 5. Optional, faster pages: Images → Transformations → enable for `oddframed.com`, then set `NEXT_PUBLIC_IMAGE_RESIZE_HOST=photos.oddframed.com`.
 
 **Stripe**
-1. Create two recurring Prices (Pro and Ultra) and put their IDs in `STRIPE_PRICE_PRO` / `STRIPE_PRICE_ULTRA`. The amounts must match what the pricing window shows ($4.99 and $14.99).
+1. Create two recurring Prices (Pro and Ultra) and put their IDs in `STRIPE_PRICE_PRO` / `STRIPE_PRICE_ULTRA`. The amounts must match what the pricing window shows ($3.99 and $9.99 a month).
 2. Recommended for a seller in the EU: Settings → Managed Payments → accept the terms, give both products a digital tax code (e.g. `txcd_10103000`, SaaS – personal use), then set `STRIPE_MANAGED_PAYMENTS=true`. Stripe becomes the seller of record and handles VAT, receipts and payment methods. Without it, you are responsible for EU VAT (OSS registration) yourself.
 3. Settings → Billing → Customer portal → enable switching between the Pro and Ultra prices and cancelling. Subscribers change or cancel their plan there.
 4. Developers → Webhooks → add `https://www.oddframed.com/api/stripe/webhook` with the events `checkout.session.completed`, `customer.subscription.updated` and `customer.subscription.deleted`, and copy its signing secret into `STRIPE_WEBHOOK_SECRET`.
@@ -103,6 +108,12 @@ Things that live outside the code. Do them in this order.
 
 **More ways to sign in** (the sign-in screen shows each one by itself once it's on):
 1. Supabase → Authentication → Sign In / Providers → switch on Apple, GitHub, Microsoft (Azure), Facebook, Discord, X or LinkedIn and paste the keys from that company's developer site. Their callback URL is shown on the same Supabase page.
-2. "Email me a link": Supabase → Authentication → Emails → SMTP settings → connect a mail service (e.g. Resend, free for small volumes), then set `EMAIL_SIGN_IN=true` on Vercel. Supabase's own mailer only delivers to your project's team, so don't turn it on before that.
+2. Email and password (shown whenever the Email provider is on). New accounts confirm their address by email, and "Forgot password?" sends a reset link, so:
+   - Authentication → Emails → SMTP settings: connect a mail service (e.g. Resend, free for small volumes). Supabase's own mailer only delivers to your project's team, so other people never get their confirmation email until this is done.
+   - Authentication → URL Configuration: Site URL `https://www.oddframed.com`, and add `https://www.oddframed.com/auth/callback` to the Redirect URLs.
+   - Recommended, so links also work when the email is opened on another device: in Authentication → Emails, change the "Confirm signup" link to `{{ .SiteURL }}/auth/callback?token_hash={{ .TokenHash }}&type=email` and the "Reset password" link to `{{ .SiteURL }}/auth/callback?token_hash={{ .TokenHash }}&type=recovery`.
+   - Authentication → Providers → Email: set the minimum password length to 8 and switch on leaked-password protection if your plan has it.
 
-**Free accounts per network**: set `SIGNUP_IP_SECRET` to a long random string. Only a keyed hash of each sign-up address is stored, and it is deleted after 90 days. Mention this in your privacy policy.
+**Free accounts per network**: set `SIGNUP_IP_SECRET` to a long random string. Only a keyed hash of each sign-up address is stored, and it is deleted after 90 days (the privacy page says so).
+
+**Privacy and terms**: `/privacy` and `/terms` are plain-language starting points written from what the code really does. They are not legal advice: add your legal name or business details and a contact address, and have them checked before taking payments.

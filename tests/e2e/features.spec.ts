@@ -43,55 +43,227 @@ function bigJpeg() {
 }
 
 test.describe("signed out", () => {
-  test("photo pages send visitors to the sign-in card", async ({ page }) => {
-    for (const url of ["/collections", "/collections/lisbon"]) {
+  test("photo pages send visitors to the sign-in card, and remember where they were going", async ({ page, context }) => {
+    for (const [url, next] of [
+      ["/collections", "/collections"],
+      ["/collections/lisbon?photo=p02", "/collections/lisbon?photo=p02"],
+      ["/settings", "/settings"],
+    ]) {
       await page.goto(url);
-      await expect(page).toHaveURL(/\/$/);
       await expect(page.getByRole("button", { name: /with Google/ })).toBeVisible();
+      await expect(page).toHaveURL(/\/$/); // ?next= is tidied away once remembered
+      const cookie = (await context.cookies()).find((c) => c.name === "oddframed_next");
+      expect(decodeURIComponent(cookie?.value ?? "")).toBe(next);
     }
+    // Opening the sign-in screen directly forgets it again.
+    await page.goto("/");
+    await expect(page.getByRole("button", { name: /with Google/ })).toBeVisible();
+    await expect.poll(async () => (await context.cookies()).some((c) => c.name === "oddframed_next")).toBe(false);
   });
 
-  test("sign-in screen: sign in or create an account, with a preview of the site", async ({ page }) => {
+  test("sign-in screen: first visits start on Create account, returning ones on Sign in", async ({ page, context, baseURL }) => {
     await page.goto("/");
-    await expect(page.getByRole("heading", { name: "Welcome back" })).toBeVisible();
-    await expect(page.getByRole("button", { name: "Sign in with Google" })).toBeVisible();
-    await page.getByRole("tab", { name: "Create account" }).click();
     await expect(page.getByRole("heading", { name: "Create your account" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Sign up with Google" })).toBeVisible();
     await expect(page.getByRole("figure", { name: /preview of OddFramed/ })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Terms" }).first()).toHaveAttribute("href", "/terms");
+    await expect(page.getByRole("link", { name: "Privacy Policy" })).toHaveAttribute("href", "/privacy");
+
+    // The tabs work with the keyboard.
+    await page.getByRole("tab", { name: "Create account" }).focus();
+    await page.keyboard.press("ArrowLeft");
+    await expect(page.getByRole("tab", { name: "Sign in" })).toBeFocused();
+    await expect(page.getByRole("tab", { name: "Sign in" })).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByRole("heading", { name: "Welcome back" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Sign in with Google" })).toBeVisible();
+    await page.getByRole("button", { name: "Create an account" }).click();
+    await expect(page.getByRole("tab", { name: "Create account" })).toHaveAttribute("aria-selected", "true");
+
+    await context.addCookies([{ name: "oddframed_returning", value: "1", url: baseURL! }]);
+    await page.goto("/");
+    await expect(page.getByRole("heading", { name: "Welcome back" })).toBeVisible();
   });
 
-  test("sign-in shows every method switched on in Supabase, including an email link", async ({ page }) => {
+  test("a failed sign-in shows a message once, without leaving it in the address bar", async ({ page }) => {
+    await page.goto("/?auth_error=true");
+    await expect(page.getByText("Sign-in didn't complete. Please try again.")).toBeVisible();
+    await expect(page).toHaveURL(/\/$/);
+  });
+
+  test("privacy and terms pages are public and linked from every page", async ({ page }) => {
+    await page.goto("/");
+    await page.getByRole("contentinfo").getByRole("link", { name: "Privacy" }).click();
+    await expect(page).toHaveURL(/\/privacy$/);
+    await expect(page.getByRole("heading", { name: "What we store" })).toBeVisible();
+    await expect(page).toHaveTitle("Privacy · OddFramed");
+    await page.getByRole("contentinfo").getByRole("link", { name: "Terms" }).click();
+    await expect(page.getByRole("heading", { name: "Your photos stay yours" })).toBeVisible();
+    const html = await (await page.request.get("/")).text();
+    expect(html).toContain('property="og:image"');
+    expect(html).toContain('rel="manifest"');
+    expect((await page.request.get("/robots.txt")).status()).toBe(200);
+    expect(await (await page.request.get("/sitemap.xml")).text()).toContain("/privacy");
+    expect((await page.request.get("/favicon.ico")).status()).toBe(200);
+  });
+
+  type SentEmail = { type: string; email: string; redirect_to: string; token_hash: string };
+  const sentEmails = async () => ((await mockState()) as unknown as { emails: SentEmail[] }).emails;
+  const password = (page: Page) => page.getByLabel(/^Password/);
+
+  test("sign-in shows every method switched on in Supabase, including email and password", async ({ page }) => {
     await page.goto("/");
     // The mock has Google, Apple, GitHub and email switched on.
     await expect(page.getByRole("button", { name: "Continue with Apple" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Continue with GitHub" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Continue with Microsoft" })).toHaveCount(0); // not switched on
 
+    const createAccount = page.getByRole("button", { name: "Create account", exact: true });
     await page.getByLabel("Email address").fill("not-an-email");
-    await page.getByRole("button", { name: "Email me a link" }).click();
+    await createAccount.click();
     await expect(page.getByText("Enter a valid email address.")).toBeVisible();
 
-    await page.getByLabel("Email address").fill("Photographer@example.com");
-    await page.getByRole("button", { name: "Email me a link" }).click();
+    await page.getByLabel("Email address").fill("photographer@example.com");
+    await password(page).fill("short");
+    await createAccount.click();
+    await expect(page.getByText("Use at least 8 characters.")).toBeVisible();
+
+    await password(page).fill("a long password");
+    await page.getByRole("button", { name: "Show password" }).click();
+    await expect(password(page)).toHaveAttribute("type", "text");
+    await createAccount.click();
     await expect(page.getByText("Check your inbox")).toBeVisible();
-    await expect(page.getByText("Photographer@example.com")).toBeVisible();
-    const links = ((await mockState()) as unknown as { magic_links: { email: string; redirect_to: string }[] }).magic_links;
-    expect(links).toEqual([{ email: "Photographer@example.com", redirect_to: expect.stringMatching(/\/auth\/callback$/) }]);
+    await expect(page.getByText("photographer@example.com")).toBeVisible();
+    expect(await sentEmails()).toEqual([
+      expect.objectContaining({ type: "signup", email: "photographer@example.com", redirect_to: expect.stringMatching(/\/auth\/callback$/) }),
+    ]);
+  });
+
+  test("email accounts confirm their address, then sign in with their password", async ({ page, context }) => {
+    await page.goto("/");
+    await page.getByLabel("Email address").fill("photographer@example.com");
+    await password(page).fill("a long password");
+    await page.getByRole("button", { name: "Create account", exact: true }).click();
+    await expect(page.getByText("Check your inbox")).toBeVisible();
+
+    // Not confirmed yet: the form says so and can send the link again.
+    await page.getByRole("button", { name: "Use a different email" }).click();
+    await page.getByRole("tab", { name: "Sign in" }).click();
+    await password(page).fill("a long password");
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    await expect(page.getByText("Confirm your email first")).toBeVisible();
+    await page.getByRole("button", { name: "Send the link again" }).click();
+    await expect(page.getByText("Check your inbox")).toBeVisible();
+    const sent = await sentEmails();
+    expect(sent.map((e) => e.type)).toEqual(["signup", "signup"]);
+
+    // The link in the email confirms the address and signs in.
+    await page.goto(`/auth/callback?token_hash=${sent[1].token_hash}&type=signup`);
+    await expect(page).toHaveURL(/\/$/);
+    await expect(page.getByRole("button", { name: /photographer/ })).toBeVisible();
+
+    // Later, on a fresh visit to a protected page: wrong password, then the right one.
+    await context.clearCookies();
+    await page.goto("/?next=/settings");
+    await page.getByRole("tab", { name: "Sign in" }).click();
+    await page.getByLabel("Email address").fill("photographer@example.com");
+    await password(page).fill("not my password");
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    await expect(page.getByText("Wrong email or password.")).toBeVisible();
+    await password(page).fill("a long password");
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    await expect(page).toHaveURL(/\/settings$/);
+    expect((await context.cookies()).map((c) => c.name)).toContain("oddframed_returning");
+  });
+
+  test("a forgotten password is reset from an emailed link that opens Settings", async ({ page, context }) => {
+    await page.goto("/");
+    await page.getByRole("tab", { name: "Sign in" }).click();
+    await page.getByRole("button", { name: "Forgot password?" }).click();
+    await page.getByLabel("Email address").fill(OWNER.email);
+    await page.getByRole("button", { name: "Send reset link" }).click();
+    await expect(page.getByText("Check your inbox")).toBeVisible();
+    const reset = (await sentEmails()).find((e) => e.type === "recovery")!;
+    expect(reset).toMatchObject({ email: OWNER.email, redirect_to: expect.stringMatching(/\/auth\/callback$/) });
+
+    await page.goto(`/auth/callback?token_hash=${reset.token_hash}&type=recovery`);
+    await expect(page).toHaveURL(/\/settings\?password=reset$/);
+    await expect(page.getByText("Choose a new password")).toBeVisible();
+    await page.getByLabel("New password").fill("short");
+    await page.getByRole("button", { name: "Save password" }).click();
+    await expect(page.getByText("Use at least 8 characters.")).toBeVisible();
+    await page.getByLabel("New password").fill("my new password");
+    await page.getByRole("button", { name: "Save password" }).click();
+    await saved(page);
+    await expect(page).toHaveURL(/\/settings$/);
+
+    // The new password signs in.
+    await context.clearCookies();
+    await page.goto("/");
+    await page.getByRole("tab", { name: "Sign in" }).click();
+    await page.getByLabel("Email address").fill(OWNER.email);
+    await password(page).fill("my new password");
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    await expect(page.getByRole("button", { name: new RegExp(OWNER.full_name) })).toBeVisible();
+  });
+
+  test("a used or made-up email link doesn't sign in", async ({ page }) => {
+    await page.goto("/auth/callback?token_hash=made-up&type=recovery");
+    await expect(page.getByText("Sign-in didn't complete. Please try again.")).toBeVisible();
+    await page.goto("/auth/callback?token_hash=made-up&type=invite");
+    await expect(page.getByText("Sign-in didn't complete. Please try again.")).toBeVisible();
   });
 
   test("APIs refuse anonymous requests", async ({ request }) => {
     expect((await request.post("/api/upload/presign", { data: { fileName: "a.jpg", fileSize: 10 } })).status()).toBe(401);
     expect((await request.post("/api/collections", { data: { title: "Hack" } })).status()).toBe(401);
     expect((await request.delete("/api/photos/p01")).status()).toBe(401);
+    expect((await request.post("/api/auth/finish")).status()).toBe(401);
+  });
+
+  test("after signing in, the visitor lands on the page they were going to", async ({ playwright, baseURL }) => {
+    const ctx = await playwright.request.newContext({
+      baseURL,
+      storageState: {
+        cookies: [
+          { name: "sb-127-auth-token-code-verifier", value: "base64-" + Buffer.from(JSON.stringify("test-verifier")).toString("base64url"), domain: "127.0.0.1", path: "/", expires: -1, httpOnly: false, secure: false, sameSite: "Lax" as const },
+          { name: "oddframed_next", value: encodeURIComponent("/collections/lisbon?photo=p02"), domain: "127.0.0.1", path: "/", expires: -1, httpOnly: false, secure: false, sameSite: "Lax" as const },
+        ],
+        origins: [],
+      },
+    });
+    const res = await ctx.get("/auth/callback?code=newuser-77", { maxRedirects: 0 });
+    expect(res.status()).toBe(307);
+    expect(res.headers()["location"]).toBe("/collections/lisbon?photo=p02"); // relative: stays on this site
+    const cookies = (await ctx.storageState()).cookies;
+    expect(cookies.find((c) => c.name === "oddframed_returning")?.value).toBe("1");
+    expect(cookies.some((c) => c.name === "oddframed_next" && c.value)).toBe(false);
+
+    // Only paths on this site are followed, percent-encoded.
+    for (const [next, location] of [
+      ["//evil.example/x", "/"],
+      ["/\\evil.example", "/"],
+      ["https://evil.example", "/"],
+      ["/collections/šiauliai", "/collections/%C5%A1iauliai"],
+    ]) {
+      const ctx2 = await playwright.request.newContext({
+        baseURL,
+        storageState: {
+          cookies: [
+            { name: "sb-127-auth-token-code-verifier", value: "base64-" + Buffer.from(JSON.stringify("test-verifier")).toString("base64url"), domain: "127.0.0.1", path: "/", expires: -1, httpOnly: false, secure: false, sameSite: "Lax" as const },
+            { name: "oddframed_next", value: encodeURIComponent(next), domain: "127.0.0.1", path: "/", expires: -1, httpOnly: false, secure: false, sameSite: "Lax" as const },
+          ],
+          origins: [],
+        },
+      });
+      const signedIn = await ctx2.get("/auth/callback?code=newuser-78", { maxRedirects: 0 });
+      expect(signedIn.headers()["location"]).toBe(location);
+    }
   });
 
   test("failed sign-in returns to this site only", async ({ request }) => {
     const res = await request.get("/auth/callback?code=bad&next=//evil.example", { maxRedirects: 0 });
     expect(res.status()).toBe(307);
-    const location = new URL(res.headers()["location"]);
-    expect(location.hostname).not.toBe("evil.example");
-    expect(location.pathname + location.search).toBe("/?auth_error=true");
+    expect(res.headers()["location"]).toBe("/?auth_error=true");
   });
 });
 
@@ -104,8 +276,8 @@ test.describe("signed in", () => {
     await page.goto("/collections");
     await openProfileMenu(page);
     await expect(page.getByText("free plan", { exact: true })).toBeVisible();
-    await expect(page.getByText("11 / 20 photos")).toBeVisible();
-    await expect(page.getByText("647.46 KB / 200 MB")).toBeVisible();
+    await expect(page.getByText("11 / 50 photos")).toBeVisible();
+    await expect(page.getByText("647.46 KB / 500 MB")).toBeVisible();
   });
 
   test("upload reads GPS and camera data from the photo and saves it", async ({ page }) => {
@@ -113,10 +285,10 @@ test.describe("signed in", () => {
     await page.getByRole("button", { name: "Upload photos" }).click();
     await page.locator('input[type="file"]').setInputFiles(path.join(IMAGES, "exif-paris.jpg"));
 
-    await page.locator('img[alt="exif-paris"]').locator("..").click(); // the tile (its hover overlay takes the click)
+    await page.locator('img[alt="Exif paris"]').locator("..").click(); // the tile (its hover overlay takes the click)
     await expect(page.getByPlaceholder("e.g. 35.6895, 139.6917")).toHaveValue("48.8584, 2.2945");
-    await page.getByPlaceholder("Name this photo").fill("Eiffel at dusk");
-    await page.getByPlaceholder("New collection (default)").fill("Kelionė į Paryžių");
+    await page.locator("#upload-title").fill("Eiffel at dusk");
+    await page.locator("#upload-collection").fill("Kelionė į Paryžių");
     await page.getByRole("button", { name: "Done" }).click();
     await page.getByRole("button", { name: /Upload All/ }).click();
 
@@ -147,24 +319,26 @@ test.describe("signed in", () => {
     // The page refreshed: new collection and updated counts are visible.
     await expect(page.getByRole("heading", { name: "Kelionė į Paryžių" })).toBeVisible();
     await openProfileMenu(page);
-    await expect(page.getByText("12 / 20 photos")).toBeVisible();
+    await expect(page.getByText("12 / 50 photos")).toBeVisible();
   });
 
   test("a photo without GPS keeps an empty location (no invented 20, 0)", async ({ page }) => {
     await page.goto("/collections");
     await page.getByRole("button", { name: "Upload photos" }).click();
     await page.locator('input[type="file"]').setInputFiles(path.join(IMAGES, "arch-landscape.jpg"));
-    await page.locator('img[alt="arch-landscape"]').locator("..").click(); // the tile (its hover overlay takes the click)
+    await page.locator('img[alt="Arch landscape"]').locator("..").click(); // the tile (its hover overlay takes the click)
     await page.waitForTimeout(3000); // let the mini map load and settle
     await expect(page.getByPlaceholder("e.g. 35.6895, 139.6917")).toHaveValue("");
     await page.getByRole("button", { name: "Done" }).click();
 
     await page.getByRole("button", { name: /Upload All/ }).click();
-    await expect(page.getByText("Missing Locations")).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Missing Locations" })).toBeVisible();
     await page.getByRole("button", { name: "Proceed Anyway" }).click();
     await expect(page.getByRole("heading", { name: "Upload Photos" })).toBeHidden({ timeout: 15_000 });
 
-    const saved = (await ownerPhotos()).find((p) => p.title === "arch-landscape")!;
+    const saved = (await ownerPhotos()).find((p) => p.title === "Arch landscape")!;
+    expect(saved.collection_slug).toBe("unsorted");
+    expect(saved.taken_at).toBeNull(); // no date in the file: none is invented
     expect(saved.latitude).toBeNull();
     expect(saved.longitude).toBeNull();
   });
@@ -173,16 +347,16 @@ test.describe("signed in", () => {
     await page.goto("/collections");
     await page.getByRole("button", { name: "Upload photos" }).click();
     await page.locator('input[type="file"]').setInputFiles(["webp-gps.webp", "png-gps.png", "xmp-gps.jpg"].map((f) => path.join(IMAGES, f)));
-    for (const name of ["webp-gps", "png-gps", "xmp-gps"]) await expect(page.locator(`img[alt="${name}"]`)).toBeVisible();
+    for (const name of ["Webp gps", "Png gps", "Xmp gps"]) await expect(page.locator(`img[alt="${name}"]`)).toBeVisible();
     await expect(page.getByText(/missing location/)).toHaveCount(0);
     await page.getByRole("button", { name: /Upload All/ }).click();
     await expect(page.getByRole("heading", { name: "Upload Photos" })).toBeHidden({ timeout: 15_000 });
 
     const photos = await ownerPhotos();
     const expected = {
-      "webp-gps": { lat: 54.6872, lng: 25.2797, camera: "FUJIFILM X-T5", ext: ".webp" },
-      "png-gps": { lat: 54.8985, lng: 23.9036, camera: "Apple iPhone 15 Pro", ext: ".png" },
-      "xmp-gps": { lat: 55.707, lng: 21.135, camera: "SONY ILCE-7M4", ext: ".jpg" },
+      "Webp gps": { lat: 54.6872, lng: 25.2797, camera: "FUJIFILM X-T5", ext: ".webp" },
+      "Png gps": { lat: 54.8985, lng: 23.9036, camera: "Apple iPhone 15 Pro", ext: ".png" },
+      "Xmp gps": { lat: 55.707, lng: 21.135, camera: "SONY ILCE-7M4", ext: ".jpg" },
     };
     for (const [title, want] of Object.entries(expected)) {
       const saved = photos.find((p) => p.title === title)!;
@@ -199,7 +373,7 @@ test.describe("signed in", () => {
     await page.getByRole("button", { name: "Upload photos" }).click();
     await page.locator('input[type="file"]').setInputFiles(["canon-r6.dng", "canon-r5.cr3", "iphone.heic", "scan.tiff"].map((f) => path.join(IMAGES, f)));
     // HEIC needs the WebAssembly decoder in Chrome, so allow it time to load.
-    for (const name of ["canon-r6", "canon-r5", "iphone", "scan"]) await expect(page.locator(`img[alt="${name}"]`)).toBeVisible({ timeout: 30_000 });
+    for (const name of ["Canon r6", "Canon r5", "Iphone", "Scan"]) await expect(page.locator(`img[alt="${name}"]`)).toBeVisible({ timeout: 30_000 });
     await page.getByRole("button", { name: /Upload All/ }).click();
     await page.getByRole("button", { name: "Proceed Anyway" }).click(); // the TIFF scan has no location
     await expect(page.getByRole("heading", { name: "Upload Photos" })).toBeHidden({ timeout: 30_000 });
@@ -208,7 +382,7 @@ test.describe("signed in", () => {
     const byTitle = (title: string) => photos.find((p) => p.title === title)!;
 
     // DNG: preview turned upright (camera held sideways), all settings kept.
-    expect(byTitle("canon-r6")).toMatchObject({
+    expect(byTitle("Canon r6")).toMatchObject({
       camera: "Canon EOS R6",
       lens: "RF 24-70mm F2.8 L IS USM",
       aperture: "2.8",
@@ -217,12 +391,12 @@ test.describe("signed in", () => {
       width: 1200,
       height: 1800,
     });
-    expect(Math.abs(Number(byTitle("canon-r6").latitude) - 55.3036)).toBeLessThan(1e-3);
-    expect(String(byTitle("canon-r6").taken_at)).toMatch(/^2025-08-15T/);
+    expect(Math.abs(Number(byTitle("Canon r6").latitude) - 55.3036)).toBeLessThan(1e-3);
+    expect(String(byTitle("Canon r6").taken_at)).toMatch(/^2025-08-15T/);
 
     // CR3: Canon's own metadata boxes.
-    expect(byTitle("canon-r5")).toMatchObject({ camera: "Canon EOS R5", iso: "400", width: 1800, height: 1200 });
-    expect(Math.abs(Number(byTitle("canon-r5").longitude) - 24.9343)).toBeLessThan(1e-3);
+    expect(byTitle("Canon r5")).toMatchObject({ camera: "Canon EOS R5", iso: "400", width: 1800, height: 1200 });
+    expect(Math.abs(Number(byTitle("Canon r5").longitude) - 24.9343)).toBeLessThan(1e-3);
 
     // New cameras and lenses went into the camera bag automatically.
     const bag = await ownerSettings();
@@ -230,11 +404,11 @@ test.describe("signed in", () => {
     expect(bag.lenses).toContain("RF 24-70mm F2.8 L IS USM");
 
     // HEIC (iPhone) and TIFF: decoded and saved as JPEG.
-    expect(Math.abs(Number(byTitle("iphone").latitude) - 48.8584)).toBeLessThan(1e-3);
-    expect(byTitle("iphone")).toMatchObject({ camera: "Canon EOS R50", width: 600, height: 400 });
-    expect(byTitle("scan").latitude).toBeNull();
+    expect(Math.abs(Number(byTitle("Iphone").latitude) - 48.8584)).toBeLessThan(1e-3);
+    expect(byTitle("Iphone")).toMatchObject({ camera: "Canon EOS R50", width: 600, height: 400 });
+    expect(byTitle("Scan").latitude).toBeNull();
 
-    for (const title of ["canon-r6", "canon-r5", "iphone", "scan"]) {
+    for (const title of ["Canon r6", "Canon r5", "Iphone", "Scan"]) {
       const key = String(byTitle(title).r2_key);
       expect(key, title).toMatch(/\.jpg$/);
       const stored = new Uint8Array(await (await fetch(`${MOCK_R2}/photo-storage/${key}`)).arrayBuffer());
@@ -254,7 +428,7 @@ test.describe("signed in", () => {
   test("the free plan's photo limit blocks uploads and offers an upgrade", async ({ page }) => {
     await seedRows(
       "photos",
-      Array.from({ length: 9 }, (_, i) => ({
+      Array.from({ length: 39 }, (_, i) => ({
         id: `fill-${i}`,
         user_id: OWNER.id,
         title: `Filler ${i}`,
@@ -268,15 +442,15 @@ test.describe("signed in", () => {
     );
     await page.goto("/collections");
     await openProfileMenu(page);
-    await expect(page.getByText("20 / 20 photos")).toBeVisible();
+    await expect(page.getByText("50 / 50 photos")).toBeVisible();
     await page.keyboard.press("Escape");
     await page.getByRole("button", { name: "Upload photos" }).click();
     await page.locator('input[type="file"]').setInputFiles(path.join(IMAGES, "exif-paris.jpg"));
     await page.getByRole("button", { name: /Upload All/ }).click();
 
-    await expect(page.getByText(/limit is 20 photos/)).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByText(/limit is 50 photos/)).toBeVisible({ timeout: 15_000 });
     await expect(page.getByRole("button", { name: "Upgrade" }).last()).toBeVisible();
-    expect(await ownerPhotos()).toHaveLength(20);
+    expect(await ownerPhotos()).toHaveLength(50);
     expect((await mockState()).objects).toHaveLength(0); // nothing was stored
   });
 
@@ -364,11 +538,11 @@ test.describe("signed in", () => {
     const ids = () => page.locator("[data-image-card]").evaluateAll((els) => els.map((e) => e.id));
     expect(await ids()).toEqual(["p06", "p05", "p04"]); // newest first
 
-    await page.locator("select").selectOption("oldest");
+    await page.getByLabel("Sort").selectOption("oldest");
     await expect(page).toHaveURL(/sort=oldest/);
     await expect.poll(ids).toEqual(["p04", "p05", "p06"]);
 
-    await page.locator("select").selectOption("title");
+    await page.getByLabel("Sort").selectOption("title");
     await expect(page).toHaveURL(/sort=title/);
     await expect.poll(ids).toEqual(["p06", "p04", "p05"]); // Akureyri, Harpa, Reynisfjara
 
@@ -380,7 +554,11 @@ test.describe("signed in", () => {
     await page.goto("/collections/iceland");
     await page.locator('[id="p04"]').click();
     await page.getByRole("button", { name: /Edit Parameters/ }).click();
-    await expect(page.locator('input[type="date"]')).toHaveValue("2026-03-01");
+    const local = new Date("2026-03-01T12:00:00Z");
+    const pad = (n: number) => String(n).padStart(2, "0");
+    await expect(page.locator('input[type="datetime-local"]')).toHaveValue(
+      `2026-03-${pad(local.getDate())}T${pad(local.getHours())}:${pad(local.getMinutes())}`,
+    );
     await page.locator("input[type=text]").first().fill("Harpa Concert Hall");
     await page.getByRole("button", { name: /Save Parameters/ }).click();
     await expect(page.getByText("Edit Photo Parameters")).toBeHidden();
@@ -398,15 +576,21 @@ test.describe("signed in", () => {
     await expect(page.getByRole("heading", { name: "Reynisfjara" })).toBeVisible();
     await expect(page.getByText("ƒ/1.8")).toHaveCount(0);
     await expect(page.getByText("1/1000s")).toHaveCount(0);
-    await expect(page.getByText("Unknown")).toHaveCount(5);
+    // Camera, lens, focal length, aperture, shutter speed and ISO.
+    await expect(page.getByText("Unknown")).toHaveCount(6);
   });
 
   test("deleting a photo removes it and frees its storage", async ({ page }) => {
     const before = Number((await ownerRow()).storage_used);
     await page.goto("/collections/iceland");
     await page.locator('[id="p05"]').click();
-    page.once("dialog", (dialog) => dialog.accept());
-    await page.getByRole("button", { name: /Delete/ }).click();
+    await page.getByRole("button", { name: "Delete", exact: true }).click();
+    const confirm = page.getByRole("alertdialog", { name: "Delete this photo?" });
+    await confirm.getByRole("button", { name: "Keep it" }).click();
+    await expect(confirm).toHaveCount(0);
+    expect((await mockState()).photos.find((p) => p.id === "p05")).toBeTruthy();
+    await page.getByRole("button", { name: "Delete", exact: true }).click();
+    await confirm.getByRole("button", { name: "Delete photo" }).click();
     await expect(page.locator('[id="p05"]')).toHaveCount(0);
     expect((await mockState()).photos.find((p) => p.id === "p05")).toBeUndefined();
     expect(Number((await ownerRow()).storage_used)).toBe(before - 42000);
@@ -456,7 +640,7 @@ test.describe("signed in", () => {
       { name: "arch-landscape.jpg", mimeType: "image/jpeg", buffer: readFileSync(path.join(IMAGES, "arch-landscape.jpg")) },
     ]);
     await expect.poll(() => alertText).toContain("phone.heic");
-    await expect(page.locator('img[alt="arch-landscape"]')).toBeVisible();
+    await expect(page.locator('img[alt="Arch landscape"]')).toBeVisible();
     await expect(page.locator('img[alt="phone"]')).toHaveCount(0);
   });
 
@@ -471,15 +655,15 @@ test.describe("signed in", () => {
 
   test("the whole sort control opens its menu, and sorting is instant", async ({ page }) => {
     await page.goto("/collections/iceland");
-    const pill = page.locator("select").locator("..");
-    const [pillBox, selectBox] = [await pill.boundingBox(), await page.locator("select").boundingBox()];
+    const pill = page.getByLabel("Sort").locator("..");
+    const [pillBox, selectBox] = [await pill.boundingBox(), await page.getByLabel("Sort").boundingBox()];
     // The (invisible) menu covers the entire pill, including the "Sort:" label and icons.
     expect(selectBox!.width).toBeGreaterThanOrEqual(pillBox!.width - 2); // inside its 1px border
     expect(selectBox!.height).toBeGreaterThanOrEqual(pillBox!.height - 2);
     expect(Math.abs(selectBox!.x - pillBox!.x)).toBeLessThanOrEqual(1);
     let navigations = 0;
     page.on("request", (r) => { if (r.isNavigationRequest() || r.url().includes("_rsc")) navigations++; });
-    await page.locator("select").selectOption("title");
+    await page.getByLabel("Sort").selectOption("title");
     await expect(page).toHaveURL(/sort=title/);
     await expect(page.locator("[data-image-card]").first()).toHaveAttribute("id", "p06");
     expect(navigations).toBe(0); // sorted in the browser, no server round trip
@@ -491,7 +675,8 @@ test.describe("signed in", () => {
     await expect(pin).toBeVisible();
     await page.waitForTimeout(1500);
     await pin.click();
-    await expect(page).toHaveURL(/\/collections\/[a-z-]+#.+/);
+    await expect(page).toHaveURL(/\/collections\/[a-z-]+\?photo=.+/);
+    await expect(page.getByRole("dialog")).toBeVisible(); // the photo opens in the viewer
   });
 });
 
@@ -554,7 +739,7 @@ test.describe("header and settings", () => {
     expect((await mockState()).objects).toContain(`photo-storage/${key}`);
     await expect.poll(() => avatar.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(400); // square, from 600x400
 
-    await page.getByRole("button", { name: "Use Google photo" }).click();
+    await page.getByRole("button", { name: "Remove photo" }).click();
     await saved(page);
     await expect(avatar).toHaveCount(0);
     expect((await mockState()).objects).not.toContain(`photo-storage/${key}`);
@@ -594,8 +779,10 @@ test.describe("header and settings", () => {
     await page.goto("/");
     await page.getByRole("button", { name: "Upload photos" }).click();
     await page.locator('input[type="file"]').setInputFiles(path.join(IMAGES, "arch-landscape.jpg"));
-    await page.locator('img[alt="arch-landscape"]').locator("..").click();
-    await expect(page.getByPlaceholder("New collection (default)")).toHaveValue("Iceland");
+    await page.locator('img[alt="Arch landscape"]').locator("..").click();
+    await expect(page.locator("#upload-collection")).toHaveAttribute("placeholder", "Iceland (same as the others)");
+    await page.getByRole("button", { name: "Done" }).click();
+    await expect(page.locator("#upload-batch-collection")).toHaveValue("Iceland");
   });
 
   test("photo files lose their GPS location, the map keeps it", async ({ page }) => {
@@ -609,8 +796,8 @@ test.describe("header and settings", () => {
       await page.goto("/collections");
       await page.getByRole("button", { name: "Upload photos" }).click();
       await page.locator('input[type="file"]').setInputFiles(path.join(IMAGES, "exif-paris.jpg"));
-      await page.locator('img[alt="exif-paris"]').locator("..").click();
-      await page.getByPlaceholder("Name this photo").fill(title);
+      await page.locator('img[alt="Exif paris"]').locator("..").click();
+      await page.locator("#upload-title").fill(title);
       await page.getByRole("button", { name: "Done" }).click();
       await page.getByRole("button", { name: /Upload All/ }).click();
       await expect(page.getByRole("heading", { name: "Upload Photos" })).toBeHidden({ timeout: 15_000 });
@@ -636,13 +823,13 @@ test.describe("header and settings", () => {
       { name: "arch-landscape.jpg", mimeType: "image/jpeg", buffer: readFileSync(path.join(IMAGES, "arch-landscape.jpg")) },
       { name: "big-photo.jpg", mimeType: "image/jpeg", buffer: bigJpeg() },
     ]);
-    await expect(page.locator('img[alt="big-photo"]')).toBeVisible();
+    await expect(page.locator('img[alt="Big photo"]')).toBeVisible();
     await page.getByRole("button", { name: /Upload All/ }).click();
     await page.getByRole("button", { name: "Proceed Anyway" }).click();
 
     await expect(page.getByText(/Couldn't reach photo storage/)).toBeVisible({ timeout: 15_000 });
-    expect((await ownerPhotos()).some((p) => p.title === "arch-landscape")).toBe(true); // went through the server
-    expect((await ownerPhotos()).some((p) => p.title === "big-photo")).toBe(false);
+    expect((await ownerPhotos()).some((p) => p.title === "Arch landscape")).toBe(true); // went through the server
+    expect((await ownerPhotos()).some((p) => p.title === "Big photo")).toBe(false);
     await expect(page.getByRole("button", { name: /Upload All/ })).toContainText("Try again");
   });
 });
@@ -657,7 +844,7 @@ test.describe("privacy between users", () => {
     await expect(page.getByRole("button", { name: "New collection" })).toBeVisible();
     await expect(page.locator("h3")).toHaveCount(0);
     await openProfileMenu(page, OTHER_USER.full_name);
-    await expect(page.getByText("0 / 20 photos")).toBeVisible();
+    await expect(page.getByText("0 / 50 photos")).toBeVisible();
 
     await page.goto("/collections/lisbon");
     await expect(page.getByRole("heading", { name: "Not found" })).toBeVisible();
@@ -816,7 +1003,7 @@ test.describe("free accounts per network", () => {
     });
     const res = await ctx.get(`/auth/callback?code=newuser-${n}`, { maxRedirects: 0 });
     expect(res.status()).toBe(307);
-    expect(new URL(res.headers()["location"]).pathname).toBe("/");
+    expect(res.headers()["location"]).toBe("/");
     return ctx;
   }
 
@@ -846,5 +1033,177 @@ test.describe("free accounts per network", () => {
     // Signing in again later doesn't count as another account.
     await signUp(playwright, baseURL!, 1, ip);
     expect((await mockState() as unknown as { signup_ips: unknown[] }).signup_ips).toHaveLength(4);
+  });
+});
+
+test.describe("photos, collections and your account", () => {
+  test.beforeEach(async ({ context, baseURL, page }) => {
+    await loginAs(context, baseURL!);
+    // Place names come from Mapbox: answer for it, so tests never use the network.
+    await page.route(/api\.mapbox\.com\/search\/geocode/, (route) =>
+      route.fulfill({
+        json: { features: [{ properties: { name: "Paris", feature_type: "place", context: { country: { name: "France" } } } }] },
+      }),
+    );
+  });
+
+  test("an upload saves a small preview and the place name", async ({ page }) => {
+    await page.goto("/collections");
+    await page.getByRole("button", { name: "Upload photos" }).click();
+    await page.locator('input[type="file"]').setInputFiles(path.join(IMAGES, "exif-paris.jpg"));
+    await expect(page.locator('img[alt="Exif paris"]')).toBeVisible();
+    await page.getByRole("button", { name: /Upload All/ }).click();
+    await expect(page.getByRole("heading", { name: "Upload Photos" })).toBeHidden({ timeout: 15_000 });
+
+    const photo = (await ownerPhotos()).find((p) => p.title === "Exif paris")! as Record<string, unknown>;
+    expect(photo.collection_slug).toBe("unsorted");
+    expect(photo.thumb_key).toBe(`${photo.r2_key}.thumb.jpg`);
+    expect(await r2ObjectExists(String(photo.thumb_key))).toBe(true);
+    expect(photo.place).toBe("Paris, France");
+    expect(photo.focal_length ?? null).toBeNull(); // this file has none: nothing is made up
+
+    // The gallery shows the small preview, not the full photo.
+    await page.goto("/collections/unsorted");
+    await expect(page.locator(`[id="${photo.id}"] img`)).toHaveAttribute("src", new RegExp(`${String(photo.thumb_key).replace(/[.]/g, "\\.")}$`));
+  });
+
+  test("the viewer: details, location, download, and the Back button", async ({ page }) => {
+    await page.goto("/collections/lisbon");
+    await page.locator('[id="p01"]').click();
+    const viewer = page.getByRole("dialog");
+    await expect(viewer.getByRole("heading", { name: "Alfama Rooftops" })).toBeVisible();
+    await expect(page).toHaveURL(/\?photo=p01$/);
+    await expect(viewer.getByText("3 / 3")).toBeVisible(); // newest first: the oldest photo is last
+    await expect(viewer.getByText("600 × 400")).toBeVisible();
+    await expect(viewer.getByRole("link", { name: "Show on map" })).toHaveCount(0);
+    await expect(viewer.getByRole("button", { name: "Full size" })).toHaveCount(0);
+
+    // Hovering the coordinates shows a small map with only this photo on it.
+    const staticMaps: string[] = [];
+    await page.route(/api\.mapbox\.com\/styles\/v1\/mapbox\/[a-z0-9-]+\/static\//, (route) => {
+      staticMaps.push(route.request().url());
+      return route.fulfill({ path: path.join(IMAGES, "arch-landscape.jpg") });
+    });
+    const coordinates = viewer.getByRole("button", { name: "38.7223, -9.1393, show on a map" });
+    await coordinates.hover();
+    const preview = viewer.getByRole("img", { name: "Map of where Alfama Rooftops was taken" });
+    await expect(preview).toBeVisible();
+    await expect(preview.locator("img")).toHaveCount(2); // the map and this one photo
+    expect(staticMaps[0]).toContain("/static/-9.13930,38.72230,10,0/");
+    await page.mouse.move(5, 5);
+    await expect(preview).toHaveCount(0);
+    await expect(viewer.getByRole("link", { name: /Download/ })).toHaveAttribute("href", "/api/photos/p01/download");
+
+    // Previous photo, then Back closes the viewer instead of leaving the page.
+    await page.keyboard.press("ArrowLeft");
+    await expect(viewer.getByText("2 / 3")).toBeVisible();
+    await page.goBack();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(page).toHaveURL(/\/collections\/lisbon$/);
+
+    // A link straight to a photo opens it.
+    await page.goto("/collections/lisbon?photo=p02");
+    await expect(page.getByRole("dialog").getByRole("heading", { name: "Ribeira" })).toBeVisible();
+  });
+
+  test("download gives the original file under its own name, for the owner only", async ({ page, playwright, baseURL }) => {
+    const res = await page.request.get("/api/photos/p01/download", { maxRedirects: 0 });
+    expect(res.status()).toBe(302);
+    const location = new URL(res.headers()["location"], "http://site.test");
+    expect(location.origin).toBe(MOCK_R2);
+    expect(decodeURIComponent(location.pathname)).toContain(`photos/${OWNER.id}/`);
+    expect(location.searchParams.get("response-content-disposition")).toMatch(/^attachment/);
+
+    const anonymous = await playwright.request.newContext({ baseURL });
+    expect((await anonymous.get("/api/photos/p01/download", { maxRedirects: 0 })).status()).toBe(401);
+  });
+
+  test("search and camera filter inside a collection", async ({ page }) => {
+    await page.goto("/collections/lisbon");
+    const ids = () => page.locator("[data-image-card]").evaluateAll((els) => els.map((e) => e.id));
+    await page.getByRole("searchbox", { name: "Search this collection" }).fill("ribei");
+    await expect.poll(ids).toEqual(["p02"]);
+    await page.getByRole("searchbox", { name: "Search this collection" }).fill("nothing like this");
+    await expect(page.getByText(/No photos match/)).toBeVisible();
+    await page.getByRole("button", { name: "Clear search" }).click();
+    await expect.poll(async () => (await ids()).length).toBe(3);
+
+    await page.goto("/collections/iceland");
+    await page.getByLabel("Lens").selectOption("RF-S 18-45mm");
+    await expect.poll(ids).toEqual(["p04"]);
+  });
+
+  test("delete a collection: keep its photos in Unsorted, or delete them too", async ({ page }) => {
+    await page.goto("/collections");
+    await settle(page);
+    await page.getByRole("button", { name: "Delete Lisbon" }).click({ force: true }); // shown on hover
+    await page.getByRole("alertdialog", { name: "Delete Lisbon?" }).getByRole("button", { name: "Keep photos" }).click();
+    await expect(page.getByRole("alertdialog")).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: "Lisbon" })).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: "Unsorted" })).toBeVisible();
+    let state = await mockState();
+    expect(state.collections.find((c) => c.slug === "lisbon")).toBeUndefined();
+    expect(state.photos.filter((p) => ["p01", "p02", "p03"].includes(String(p.id))).map((p) => p.collection_slug)).toEqual(["unsorted", "unsorted", "unsorted"]);
+
+    await page.getByRole("button", { name: "Delete Iceland" }).click({ force: true });
+    await page.getByRole("alertdialog", { name: "Delete Iceland?" }).getByRole("button", { name: "Delete photos too" }).click();
+    await expect(page.getByRole("alertdialog")).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: "Iceland" })).toHaveCount(0);
+    state = await mockState();
+    expect(state.photos.filter((p) => ["p04", "p05", "p06"].includes(String(p.id)))).toHaveLength(0);
+    expect(state.collections.find((c) => c.slug === "iceland")).toBeUndefined();
+  });
+
+  test("the viewer's X closes the photo (also while editing) and stays on the page", async ({ page }) => {
+    await page.goto("/collections");
+    await page.locator('a[href="/collections/lisbon"]').first().click();
+    await expect(page).toHaveURL(/\/collections\/lisbon$/);
+    for (const editing of [false, true]) {
+      await page.locator('[id="p01"]').click();
+      if (editing) await page.getByRole("button", { name: /Edit Parameters/ }).click();
+      await page.getByRole("dialog").getByRole("button", { name: "Close", exact: true }).click();
+      await expect(page.getByRole("dialog")).toHaveCount(0);
+      await expect(page).toHaveURL(/\/collections\/lisbon$/);
+    }
+  });
+
+  test("the map fits all photos, and a pin opens its photo", async ({ page }) => {
+    await page.goto("/");
+    await expect(page.locator(".mapboxgl-marker").first()).toBeVisible();
+    await expect(page.getByRole("button", { name: "Show all my photos" })).toHaveCount(0); // no extra map button
+    // Iceland's and Japan's three photos each start as one bubble; Iceland's
+    // (the western one) zooms in to show its photos.
+    const bubbles = page.getByRole("button", { name: "3 photos here, zoom in" });
+    await expect(bubbles).toHaveCount(2);
+    const [a, b] = await Promise.all([bubbles.nth(0).boundingBox(), bubbles.nth(1).boundingBox()]);
+    await bubbles.nth(a!.x < b!.x ? 0 : 1).click();
+    await page.getByRole("button", { name: "Open Harpa" }).click();
+    await expect(page).toHaveURL(/\/collections\/iceland\?photo=p04$/);
+  });
+
+  test("download my data, then delete the account for good", async ({ page }) => {
+    await putR2Object(`photos/${OWNER.id}/stored.jpg`, "x");
+    await putR2Object(`avatars/${OWNER.id}/me.jpg`, "x");
+    await putR2Object(`photos/${OTHER_USER.id}/theirs.jpg`, "x");
+
+    await page.goto("/settings");
+    const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("link", { name: /Download my data/ }).click()]);
+    expect(download.suggestedFilename()).toMatch(/^oddframed-data-\d{4}-\d{2}-\d{2}\.json$/);
+    const data = JSON.parse(readFileSync(await download.path(), "utf8"));
+    expect(data.photos).toHaveLength(11);
+    expect(data.collections.map((c: { slug: string }) => c.slug)).toContain("lisbon");
+
+    await page.getByRole("button", { name: "Delete account" }).click();
+    const confirm = page.getByRole("alertdialog", { name: /Delete your account/ });
+    await expect(confirm.getByRole("button", { name: "Delete everything" })).toBeDisabled();
+    await confirm.getByLabel("Type DELETE to confirm").fill("delete");
+    await confirm.getByRole("button", { name: "Delete everything" }).click();
+
+    await expect(page.getByRole("button", { name: /with Google/ })).toBeVisible({ timeout: 15_000 });
+    const state = await mockState();
+    expect(state.users.find((u) => u.id === OWNER.id)).toBeUndefined();
+    expect(state.photos.filter((p) => p.user_id === OWNER.id)).toHaveLength(0);
+    expect(state.objects.filter((k) => k.includes(OWNER.id))).toHaveLength(0);
+    expect(state.objects).toContain(`photo-storage/photos/${OTHER_USER.id}/theirs.jpg`); // nobody else's files
   });
 });

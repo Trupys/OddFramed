@@ -11,7 +11,7 @@
 // with the photo, so nothing is lost when a file is converted.
 
 import { MAX_FILE_BYTES } from "@/lib/constants";
-import { findEmbeddedJpegs, sniffPhoto, WEB_READY, type PhotoKind } from "@/lib/photo-format";
+import { buildExifSegment, findEmbeddedJpegs, hasExif, sniffPhoto, WEB_READY, withExif, type CameraTags, type PhotoKind } from "@/lib/photo-format";
 
 export interface PreparedPhoto {
   /** What gets uploaded. */
@@ -20,9 +20,25 @@ export interface PreparedPhoto {
   height?: number;
   /** True when the original was converted to JPEG. */
   converted: boolean;
+  /** Shown to the person, e.g. when a RAW file only holds a small preview. */
+  note?: string;
 }
 
+export interface PrepareOptions {
+  /** EXIF orientation of the original (1–8). */
+  orientation?: number;
+  /** Camera data read from the original, written into converted JPEGs. */
+  tags?: CameraTags;
+  /** Keep GPS in converted files (Settings -> remove location is off). */
+  keepLocation?: boolean;
+}
+
+/** Below this long edge, a RAW preview is called out as small. */
+const SMALL_PREVIEW_EDGE = 1600;
+
 export class PhotoNotSupportedError extends Error {}
+
+const RAW_KINDS = new Set<PhotoKind>(["tiff", "cr3", "crw", "raf", "x3f", "unknown"]);
 
 /** Originals larger than this aren't read (keeps the browser from running out of memory). */
 export const MAX_ORIGINAL_BYTES = 400 * 1024 * 1024;
@@ -39,7 +55,7 @@ function baseName(name: string): string {
 }
 
 /** Reads, checks and (if needed) converts one photo. */
-export async function preparePhoto(file: File, bytes: Uint8Array, orientation = 1): Promise<PreparedPhoto> {
+export async function preparePhoto(file: File, bytes: Uint8Array, { orientation = 1, tags, keepLocation = false }: PrepareOptions = {}): Promise<PreparedPhoto> {
   const kind = sniffPhoto(bytes);
   const web = WEB_READY[kind];
 
@@ -50,7 +66,23 @@ export async function preparePhoto(file: File, bytes: Uint8Array, orientation = 
   }
 
   const jpeg = await toJpeg(file, bytes, kind, orientation);
-  return { file: new File([jpeg.blob], `${baseName(file.name)}.jpg`, { type: "image/jpeg" }), width: jpeg.width, height: jpeg.height, converted: true };
+  let output: Blob = jpeg.blob;
+  // Browser-made JPEGs carry no camera data: write it back in, so a
+  // downloaded photo still says which camera, lens and settings made it.
+  if (tags) {
+    const data = new Uint8Array(await jpeg.blob.arrayBuffer());
+    const segment = hasExif(data) ? null : buildExifSegment(tags, keepLocation);
+    if (segment) output = new Blob([withExif(data, segment) as BlobPart], { type: "image/jpeg" });
+  }
+  const isRaw = RAW_KINDS.has(kind);
+  const small = isRaw && Math.max(jpeg.width, jpeg.height) < SMALL_PREVIEW_EDGE;
+  return {
+    file: new File([output], `${baseName(file.name)}.jpg`, { type: "image/jpeg" }),
+    width: jpeg.width,
+    height: jpeg.height,
+    converted: true,
+    note: small ? `This RAW file only holds a ${jpeg.width} × ${jpeg.height} preview. For full quality, export it as JPEG first.` : undefined,
+  };
 }
 
 async function measure(blob: Blob): Promise<{ width?: number; height?: number }> {
@@ -81,7 +113,7 @@ interface Jpeg {
 }
 
 async function toJpeg(file: File, bytes: Uint8Array, kind: PhotoKind, orientation: number): Promise<Jpeg> {
-  const isRaw = kind === "tiff" || kind === "cr3" || kind === "raf" || kind === "x3f" || kind === "unknown";
+  const isRaw = RAW_KINDS.has(kind);
 
   // 1. RAW: the camera's own preview, when it's a decent size.
   const previews = isRaw ? findEmbeddedJpegs(bytes) : [];
@@ -232,4 +264,33 @@ async function draw(bitmap: ImageBitmap, orientation: number, maxPixels: number,
   const result = blob && blob.size > 0 ? { blob, width: canvas.width, height: canvas.height } : null;
   canvas.width = canvas.height = 0; // free the memory right away (matters on phones)
   return result;
+}
+
+/** Long edge of the small preview used by galleries and the map. */
+const THUMB_EDGE = 800;
+
+/**
+ * A small JPEG preview of a prepared photo (about 800 px), so galleries and
+ * the map don't download full-size files. Null if the browser can't make one.
+ */
+export async function makeThumbnail(photo: File): Promise<File | null> {
+  const bitmap = await decode(photo);
+  if (!bitmap) return null;
+  try {
+    const scale = Math.min(1, THUMB_EDGE / Math.max(bitmap.width, bitmap.height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return null;
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.82));
+    canvas.width = canvas.height = 0;
+    return blob ? new File([blob], "thumb.jpg", { type: "image/jpeg" }) : null;
+  } finally {
+    bitmap.close();
+  }
 }

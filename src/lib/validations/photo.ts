@@ -31,7 +31,7 @@ export const photoSchema = z.object({
     .trim()
     .nullable()
     .optional()
-    .transform((val) => val || "new-collection")
+    .transform((val) => val || "unsorted")
     .pipe(
       z
         .string()
@@ -54,6 +54,9 @@ export const photoSchema = z.object({
   aperture: optionalText(20, "Aperture value"),
   shutterSpeed: optionalText(20, "Shutter speed value"),
   iso: optionalText(20, "ISO value"),
+  focalLength: optionalText(20, "Focal length"),
+  exposureBias: optionalText(20, "Exposure compensation"),
+  place: optionalText(160, "Place name"),
   description: optionalText(500, "Description"),
 });
 

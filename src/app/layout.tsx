@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { Chelsea_Market, Fraunces, IBM_Plex_Mono, Inter } from "next/font/google";
 import { Header } from "@/components/layout/Header";
 import { Footer } from "@/components/layout/Footer";
@@ -8,6 +8,7 @@ import { getGalleryData } from "@/lib/gallery-provider";
 import { getUserSettings } from "@/lib/settings";
 import { DEFAULT_SETTINGS, THEME_SCRIPT } from "@/lib/settings-shared";
 import { paymentsAvailable } from "@/lib/stripe";
+import { SITE_DESCRIPTION, SITE_NAME, SITE_URL } from "@/lib/site";
 import "./globals.css";
 
 const chelseaMarket = Chelsea_Market({
@@ -30,15 +31,32 @@ const plexMono = IBM_Plex_Mono({
 });
 const FONT_VARIABLES = [chelseaMarket, inter, fraunces, plexMono].map((f) => f.variable).join(" ");
 
+// Icons come from app/favicon.ico, app/icon.png and app/apple-icon.png; the
+// link preview picture from app/opengraph-image.png.
 export const metadata: Metadata = {
-  title: "OddFramed",
-  description: "Your photos on a world map. Upload, organise into collections and see where every shot was taken.",
-  icons: {
-    icon: "/logo.png",
-    shortcut: "/logo.png",
-    apple: "/logo.png",
+  metadataBase: new URL(SITE_URL),
+  title: { default: SITE_NAME, template: `%s · ${SITE_NAME}` },
+  description: SITE_DESCRIPTION,
+  applicationName: SITE_NAME,
+  openGraph: {
+    type: "website",
+    siteName: SITE_NAME,
+    title: SITE_NAME,
+    description: SITE_DESCRIPTION,
+    url: "/",
   },
+  twitter: { card: "summary_large_image", title: SITE_NAME, description: SITE_DESCRIPTION },
 };
+
+export const viewport: Viewport = {
+  themeColor: [
+    { media: "(prefers-color-scheme: light)", color: "#f8f9fa" },
+    { media: "(prefers-color-scheme: dark)", color: "#121314" },
+  ],
+};
+
+/** Signed out there are no settings yet: follow the device's light/dark mode. */
+const SIGNED_OUT_SETTINGS = { ...DEFAULT_SETTINGS, theme: "system" as const };
 
 export default async function RootLayout({
   children,
@@ -50,7 +68,7 @@ export default async function RootLayout({
   // The header needs the account limits and the current collection's title.
   const [account, gallery, settings] = user
     ? await Promise.all([getAccountSummary(user), getGalleryData(user.id), getUserSettings(user.id)])
-    : [undefined, undefined, DEFAULT_SETTINGS];
+    : [undefined, undefined, SIGNED_OUT_SETTINGS];
   const collectionTitles = Object.fromEntries((gallery?.collections ?? []).map((c) => [c.slug, c.title]));
 
   return (

@@ -1,9 +1,10 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { X, Check, Zap, Sparkles, ShieldCheck, Loader2, Clock } from "lucide-react";
 import { formatBytes, STORAGE_LIMITS, PHOTO_LIMITS } from "@/lib/constants";
+import { useFocusTrap } from "@/lib/use-focus-trap";
 
 const PLAN_ORDER = ["free", "pro", "ultra"];
 
@@ -18,6 +19,18 @@ type PricingModalProps = {
 export function PricingModal({ isOpen, onClose, currentPlan = "free", paymentsEnabled = false }: PricingModalProps) {
   const [loadingPlan, setLoadingPlan] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(dialogRef, isOpen);
+
+  // Escape closes the window, like clicking outside it.
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [isOpen, onClose]);
 
   if (!isOpen) return null;
 
@@ -61,22 +74,22 @@ export function PricingModal({ isOpen, onClose, currentPlan = "free", paymentsEn
         "Interactive Map & 3D Globe",
         "Automatic Location & Camera Data",
         "Collections & Sorting",
-        "200 MB Cloud Storage",
+        `${formatBytes(STORAGE_LIMITS.free)} Cloud Storage`,
       ],
       popular: false,
     },
     {
       id: "pro",
       name: "Pro",
-      price: "$4.99",
+      price: "$3.99",
       period: "/ month",
       storage: formatBytes(STORAGE_LIMITS.pro),
       photos: `${PHOTO_LIMITS.pro.toLocaleString()} Photos`,
       description: "Perfect for active photographers",
       features: [
         "All Free Features Included",
-        "50 GB Cloud Storage",
-        "Up to 1,000 Full-Resolution Photos",
+        `${formatBytes(STORAGE_LIMITS.pro)} Cloud Storage`,
+        `Up to ${PHOTO_LIMITS.pro.toLocaleString()} Full-Resolution Photos`,
         "Cancel Anytime",
       ],
       popular: true,
@@ -84,15 +97,15 @@ export function PricingModal({ isOpen, onClose, currentPlan = "free", paymentsEn
     {
       id: "ultra",
       name: "Ultra",
-      price: "$14.99",
+      price: "$9.99",
       period: "/ month",
       storage: formatBytes(STORAGE_LIMITS.ultra),
       photos: `${PHOTO_LIMITS.ultra.toLocaleString()} Photos`,
       description: "Maximum capacity for massive archives",
       features: [
         "All Pro Features Included",
-        "1 TB Cloud Storage",
-        "Up to 25,000 Full-Resolution Photos",
+        `${formatBytes(STORAGE_LIMITS.ultra)} Cloud Storage`,
+        `Up to ${PHOTO_LIMITS.ultra.toLocaleString()} Full-Resolution Photos`,
         "Cancel Anytime",
       ],
       popular: false,
@@ -100,8 +113,13 @@ export function PricingModal({ isOpen, onClose, currentPlan = "free", paymentsEn
   ];
 
   return createPortal(
-    <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 sm:p-6 bg-background/70 backdrop-blur-md animate-in fade-in duration-200">
-      <div role="dialog" aria-modal="true" aria-label="Upgrade storage and limits" className="relative bg-card w-full max-w-4xl max-h-[90dvh] rounded-2xl shadow-2xl border border-border flex flex-col overflow-hidden">
+    <div
+      className="fixed inset-0 z-[100] flex items-center justify-center p-4 sm:p-6 bg-background/70 backdrop-blur-md animate-in fade-in duration-200"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div ref={dialogRef} role="dialog" aria-modal="true" aria-label="Upgrade storage and limits" className="relative bg-card w-full max-w-4xl max-h-[90dvh] rounded-2xl shadow-2xl border border-border flex flex-col overflow-hidden">
         
         {/* Header */}
         <div className="flex items-center justify-between p-6 border-b border-border bg-muted/20">
@@ -119,7 +137,7 @@ export function PricingModal({ isOpen, onClose, currentPlan = "free", paymentsEn
           <button 
             onClick={onClose} 
             aria-label="Close"
-            className="p-2 hover:bg-muted rounded-full transition-colors text-muted-foreground hover:text-foreground"
+            className="p-2 rounded-full transition-colors text-muted-foreground hover:text-foreground"
           >
             <X size={20} />
           </button>
@@ -209,7 +227,7 @@ export function PricingModal({ isOpen, onClose, currentPlan = "free", paymentsEn
                         className={`w-full py-2.5 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 shadow-sm ${
                           plan.popular 
                             ? 'bg-foreground text-background hover:opacity-90' 
-                            : 'border border-border bg-card hover:bg-muted text-foreground'
+                            : 'border border-border bg-card text-foreground/75 hover:text-foreground hover:border-foreground/50'
                         }`}
                       >
                         {isLoading ? (

@@ -19,6 +19,7 @@ export type PhotoKind =
   | "tiff" // TIFF and every TIFF-based RAW (DNG, CR2, NEF, ARW, PEF, ORF, RW2…)
   | "cr3"
   | "raf"
+  | "crw" // old Canon RAW (CIFF)
   | "jxl"
   | "bmp"
   | "x3f"
@@ -70,6 +71,7 @@ export function sniffPhoto(b: Uint8Array): PhotoKind {
     return "tiff";
   }
   if (ascii(b, 0, 15) === "FUJIFILMCCD-RAW") return "raf";
+  if (ascii(b, 0, 2) === "II" && ascii(b, 6, 8) === "HEAPCCDR") return "crw";
   if ((b[0] === 0xff && b[1] === 0x0a) || (readU32(b, 0, false) === 12 && ascii(b, 4, 4) === "JXL ")) return "jxl";
   if (ascii(b, 0, 2) === "BM") return "bmp";
   if (head4 === "FOVb") return "x3f";
@@ -95,6 +97,8 @@ export interface EmbeddedJpeg {
   end: number;
   width: number;
   height: number;
+  /** Colour channels (3 for a normal picture). */
+  components: number;
 }
 
 /** Walks one JPEG stream starting at `s` (FF D8). Returns its size and end, or null if it isn't a valid image. */
@@ -102,6 +106,7 @@ function parseJpegAt(b: Uint8Array, s: number): EmbeddedJpeg | null {
   let p = s + 2;
   let width = 0;
   let height = 0;
+  let components = 0;
   let sof = -1;
   while (p + 4 <= b.length) {
     if (b[p] !== 0xff) return null;
@@ -110,7 +115,7 @@ function parseJpegAt(b: Uint8Array, s: number): EmbeddedJpeg | null {
       p++;
       m = b[p + 1];
     }
-    if (m === 0xd9) return sof >= 0 && width > 0 && height > 0 ? { start: s, end: p + 2, width, height } : null;
+    if (m === 0xd9) return sof >= 0 && width > 0 && height > 0 ? { start: s, end: p + 2, width, height, components } : null;
     if (m === 0xd8 || m === 0x00) return null;
     if (m === 0x01 || (m >= 0xd0 && m <= 0xd7)) {
       p += 2;
@@ -122,6 +127,7 @@ function parseJpegAt(b: Uint8Array, s: number): EmbeddedJpeg | null {
       sof = m;
       height = readU16(b, p + 5, false);
       width = readU16(b, p + 7, false);
+      components = b[p + 9];
     }
     if (m === 0xda) {
       if (sof < 0) return null;
@@ -158,8 +164,8 @@ export function findEmbeddedJpegs(b: Uint8Array): EmbeddedJpeg[] {
     if (b[i + 1] === 0xd8 && b[i + 2] === 0xff) {
       const jpeg = parseJpegAt(b, i);
       if (jpeg) {
-        // Lossless (SOF3) streams are raw sensor data, not pictures.
-        if (jpeg.width >= 16 && jpeg.height >= 16 && !isLosslessJpeg(b, jpeg)) found.push(jpeg);
+        // Lossless (SOF3) or single-channel streams are raw sensor data, not pictures.
+        if (jpeg.width >= 16 && jpeg.height >= 16 && jpeg.components === 3 && !isLosslessJpeg(b, jpeg)) found.push(jpeg);
         i = jpeg.end;
         continue;
       }
@@ -318,6 +324,8 @@ export interface CameraTags {
   ExposureTime?: number;
   ISO?: number;
   Orientation?: number;
+  FocalLength?: number;
+  ExposureCompensation?: number;
 }
 
 /** "2024:07:14 18:30:05" (camera local time) -> Date. */
@@ -356,6 +364,8 @@ function tagsFrom(ifd0: Ifd, exif: Ifd, gps: Ifd): CameraTags {
     ExposureTime: num(exif.get(0x829a)),
     ISO: num(exif.get(0x8827)),
     LensModel: str(exif.get(0xa434)),
+    FocalLength: num(exif.get(0x920a)),
+    ExposureCompensation: num(exif.get(0x9204)),
     latitude: gpsCoordinate(gps.get(2), gps.get(1)),
     longitude: gpsCoordinate(gps.get(4), gps.get(3)),
   };
@@ -596,4 +606,245 @@ export function removeLocation(input: Uint8Array): Uint8Array {
     }
   }
   return changed ? b : input;
+}
+
+// ---------------------------------------------------------------------------
+// Canon CRW (CIFF): older Canon RAW files keep their camera data in a "heap"
+// of tagged records instead of EXIF.
+// ---------------------------------------------------------------------------
+
+function ciffRecords(b: Uint8Array, start: number, end: number, depth: number, out: Map<number, Uint8Array>) {
+  if (depth > 4 || end - start < 4 || end > b.length) return;
+  const tableAt = start + readU32(b, end - 4, true);
+  if (tableAt < start || tableAt + 2 > end) return;
+  const count = readU16(b, tableAt, true);
+  for (let i = 0; i < count && i < 512; i++) {
+    const e = tableAt + 2 + i * 10;
+    if (e + 10 > end) break;
+    const tag = readU16(b, e, true);
+    const location = tag & 0xc000;
+    const type = tag & 0x3800;
+    const id = tag & 0x3fff;
+    let data: Uint8Array;
+    if (location === 0x4000) {
+      data = b.subarray(e + 2, e + 10); // small values are stored in the record itself
+    } else {
+      const size = readU32(b, e + 2, true);
+      const at = start + readU32(b, e + 6, true);
+      if (at < start || at + size > end) continue;
+      data = b.subarray(at, at + size);
+      if (type === 0x2800 || type === 0x3000) {
+        ciffRecords(b, at, at + size, depth + 1, out); // a nested heap
+        continue;
+      }
+    }
+    if (!out.has(id)) out.set(id, data);
+  }
+}
+
+function readF32(b: Uint8Array, o: number): number {
+  return new DataView(b.buffer, b.byteOffset + o, 4).getFloat32(0, true);
+}
+
+/** Canon's EV encoding: 1/32 steps, with 12 and 20 meaning 1/3 and 2/3. */
+function canonEv(value: number): number {
+  const sign = value < 0 ? -1 : 1;
+  let v = Math.abs(value);
+  let frac = v & 0x1f;
+  v -= frac;
+  if (frac === 0x0c) frac = 0x20 / 3;
+  else if (frac === 0x14) frac = 0x40 / 3;
+  return (sign * (v + frac)) / 0x20;
+}
+
+/** Camera data from a Canon CRW file. */
+export function crwTags(b: Uint8Array): CameraTags | null {
+  if (ascii(b, 0, 2) !== "II" || ascii(b, 6, 8) !== "HEAPCCDR") return null;
+  const records = new Map<number, Uint8Array>();
+  ciffRecords(b, readU32(b, 2, true), b.length, 0, records);
+  const tags: CameraTags = {};
+  const makeModel = records.get(0x080a);
+  if (makeModel) {
+    const [make, model] = ascii(makeModel, 0, Math.min(makeModel.length, 128)).split("\0");
+    tags.Make = make?.trim() || undefined;
+    tags.Model = model?.trim() || undefined;
+  }
+  const time = records.get(0x180e); // seconds since 1970, camera local time
+  if (time && time.length >= 4) {
+    const seconds = readU32(time, 0, true);
+    if (seconds > 0) {
+      const utc = new Date(seconds * 1000);
+      // Camera clocks have no time zone: show the same wall-clock time.
+      tags.DateTimeOriginal = new Date(utc.getUTCFullYear(), utc.getUTCMonth(), utc.getUTCDate(), utc.getUTCHours(), utc.getUTCMinutes(), utc.getUTCSeconds());
+    }
+  }
+  const exposure = records.get(0x1818); // [exposure compensation, shutter (Tv), aperture (Av)] in EV
+  if (exposure && exposure.length >= 12) {
+    const ev = readF32(exposure, 0);
+    const tv = readF32(exposure, 4);
+    const av = readF32(exposure, 8);
+    if (Number.isFinite(tv) && Math.abs(tv) < 20) tags.ExposureTime = Math.pow(2, -tv);
+    if (Number.isFinite(av) && av > 0 && av < 20) tags.FNumber = Math.round(Math.pow(2, av / 2) * 10) / 10;
+    if (Number.isFinite(ev) && Math.abs(ev) < 10) tags.ExposureCompensation = Math.round(ev * 3) / 3;
+  }
+  // Camera settings [25] = units of the focal length record below.
+  const settings = records.get(0x102d);
+  const focalUnits = settings && settings.length >= 52 ? readU16(settings, 50, true) || 1 : 1;
+  const focal = records.get(0x1029) ?? records.get(0x5029); // [type, focal length, ...]
+  if (focal && focal.length >= 4) {
+    const mm = readU16(focal, 2, true) / focalUnits;
+    if (mm > 0 && mm < 5000) tags.FocalLength = Math.round(mm * 10) / 10;
+  }
+  // Canon shot info (signed 16-bit, Canon's EV encoding): [2] base ISO,
+  // [4] aperture, [5] shutter, [6] exposure compensation.
+  const shot = records.get(0x102a);
+  if (shot && shot.length >= 14) {
+    const at = (i: number) => new DataView(shot.buffer, shot.byteOffset + i * 2, 2).getInt16(0, true);
+    const iso = Math.round(Math.exp((at(2) / 32) * Math.LN2) * (100 / 32));
+    if (iso >= 25 && iso <= 409600) tags.ISO = iso;
+    if (tags.FNumber === undefined && at(4) > 0) tags.FNumber = Math.round(Math.pow(2, canonEv(at(4)) / 2) * 10) / 10;
+    if (tags.ExposureTime === undefined && at(5) !== 0) tags.ExposureTime = Math.pow(2, -canonEv(at(5)));
+    if (tags.ExposureCompensation === undefined) tags.ExposureCompensation = Math.round(canonEv(at(6)) * 3) / 3;
+  }
+  const info = records.get(0x1810); // image info: width, height, aspect, rotation (degrees)
+  if (info && info.length >= 16) {
+    const rotation = new DataView(info.buffer, info.byteOffset + 12, 4).getInt32(0, true);
+    tags.Orientation = rotation === 90 ? 6 : rotation === 180 ? 3 : rotation === 270 || rotation === -90 ? 8 : 1;
+  }
+  return tags;
+}
+
+// ---------------------------------------------------------------------------
+// Writing camera data into a converted JPEG (canvas output has none)
+// ---------------------------------------------------------------------------
+
+type Entry = { tag: number; type: number; count: number; data: Uint8Array };
+
+function u16le(v: number) { return new Uint8Array([v & 0xff, (v >> 8) & 0xff]); }
+function u32le(v: number) { return new Uint8Array([v & 0xff, (v >>> 8) & 0xff, (v >>> 16) & 0xff, (v >>> 24) & 0xff]); }
+function concat(parts: Uint8Array[]): Uint8Array {
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let o = 0;
+  for (const p of parts) {
+    out.set(p, o);
+    o += p.length;
+  }
+  return out;
+}
+const asciiEntry = (tag: number, text: string): Entry => {
+  const bytes = new TextEncoder().encode(text.replace(/[^\x20-\x7e]/g, "?").slice(0, 120) + "\0");
+  return { tag, type: 2, count: bytes.length, data: bytes };
+};
+function rationalEntry(tag: number, values: number[], signed = false): Entry {
+  const parts = values.flatMap((v) => {
+    const den = Number.isInteger(v) ? 1 : v < 1 && v > 0 ? 1_000_000 : 10_000;
+    const num = Math.round(v * den);
+    return [u32le(signed ? num >>> 0 : Math.max(0, num)), u32le(den)];
+  });
+  return { tag, type: signed ? 10 : 5, count: values.length, data: concat(parts) };
+}
+/** Exposure times like 1/630 as an exact fraction. */
+function exposureEntry(seconds: number): Entry {
+  if (seconds > 0 && seconds < 1) {
+    return { tag: 0x829a, type: 5, count: 1, data: concat([u32le(1), u32le(Math.round(1 / seconds))]) };
+  }
+  return rationalEntry(0x829a, [seconds]);
+}
+
+/** One IFD (sorted entries, values after it). Returns bytes laid out at `offset`. */
+function ifdBytes(entries: Entry[], offset: number): Uint8Array {
+  entries.sort((a, b) => a.tag - b.tag);
+  const tableSize = 2 + entries.length * 12 + 4;
+  let dataAt = offset + tableSize;
+  const table: Uint8Array[] = [u16le(entries.length)];
+  const data: Uint8Array[] = [];
+  for (const e of entries) {
+    table.push(u16le(e.tag), u16le(e.type), u32le(e.count));
+    if (e.data.length <= 4) {
+      const padded = new Uint8Array(4);
+      padded.set(e.data);
+      table.push(padded);
+    } else {
+      table.push(u32le(dataAt));
+      const padded = e.data.length % 2 ? concat([e.data, new Uint8Array(1)]) : e.data;
+      data.push(padded);
+      dataAt += padded.length;
+    }
+  }
+  table.push(u32le(0));
+  return concat([...table, ...data]);
+}
+
+function exifDateText(d: Date): string {
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}:${p(d.getMonth() + 1)}:${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
+function dms(value: number): number[] {
+  const v = Math.abs(value);
+  const d = Math.floor(v);
+  const m = Math.floor((v - d) * 60);
+  const s = Math.round(((v - d) * 60 - m) * 60 * 100) / 100;
+  return [d, m, s];
+}
+
+/**
+ * An EXIF block (APP1 segment) with the photo's camera data, for a JPEG made
+ * in the browser. Orientation is always 1: converted photos are drawn upright.
+ */
+export function buildExifSegment(tags: CameraTags, includeLocation: boolean): Uint8Array | null {
+  const ifd0: Entry[] = [{ tag: 0x0112, type: 3, count: 1, data: u16le(1) }];
+  if (tags.Make) ifd0.push(asciiEntry(0x010f, tags.Make));
+  if (tags.Model) ifd0.push(asciiEntry(0x0110, tags.Model));
+  const exif: Entry[] = [];
+  if (tags.ExposureTime && tags.ExposureTime > 0) exif.push(exposureEntry(tags.ExposureTime));
+  if (tags.FNumber && tags.FNumber > 0) exif.push(rationalEntry(0x829d, [tags.FNumber]));
+  if (tags.ISO && tags.ISO > 0) exif.push({ tag: 0x8827, type: 3, count: 1, data: u16le(Math.min(65535, Math.round(tags.ISO))) });
+  const taken = tags.DateTimeOriginal ?? tags.CreateDate;
+  if (taken instanceof Date && !isNaN(taken.getTime())) exif.push(asciiEntry(0x9003, exifDateText(taken)));
+  if (typeof tags.ExposureCompensation === "number") exif.push(rationalEntry(0x9204, [tags.ExposureCompensation], true));
+  if (tags.FocalLength && tags.FocalLength > 0) exif.push(rationalEntry(0x920a, [tags.FocalLength]));
+  if (tags.LensModel) exif.push(asciiEntry(0xa434, tags.LensModel));
+  const gps: Entry[] = [];
+  if (includeLocation && typeof tags.latitude === "number" && typeof tags.longitude === "number") {
+    gps.push({ tag: 0, type: 1, count: 4, data: new Uint8Array([2, 3, 0, 0]) });
+    gps.push(asciiEntry(1, tags.latitude >= 0 ? "N" : "S"), rationalEntry(2, dms(tags.latitude)));
+    gps.push(asciiEntry(3, tags.longitude >= 0 ? "E" : "W"), rationalEntry(4, dms(tags.longitude)));
+  }
+  if (ifd0.length === 1 && exif.length === 0 && gps.length === 0) return null;
+
+  // Lay out: header(8) | IFD0 | Exif IFD | GPS IFD, pointers filled in two passes.
+  if (exif.length) ifd0.push({ tag: 0x8769, type: 4, count: 1, data: u32le(0) });
+  if (gps.length) ifd0.push({ tag: 0x8825, type: 4, count: 1, data: u32le(0) });
+  const first = ifdBytes([...ifd0], 8);
+  const exifAt = 8 + first.length;
+  const exifBlock = exif.length ? ifdBytes(exif, exifAt) : new Uint8Array(0);
+  const gpsAt = exifAt + exifBlock.length;
+  const gpsBlock = gps.length ? ifdBytes(gps, gpsAt) : new Uint8Array(0);
+  for (const e of ifd0) {
+    if (e.tag === 0x8769) e.data = u32le(exifAt);
+    if (e.tag === 0x8825) e.data = u32le(gpsAt);
+  }
+  const tiff = concat([new Uint8Array([0x49, 0x49, 0x2a, 0x00]), u32le(8), ifdBytes(ifd0, 8), exifBlock, gpsBlock]);
+  const payload = concat([new TextEncoder().encode("Exif\0\0"), tiff]);
+  if (payload.length + 2 > 0xffff) return null;
+  return concat([new Uint8Array([0xff, 0xe1]), new Uint8Array([(payload.length + 2) >> 8, (payload.length + 2) & 0xff]), payload]);
+}
+
+/** True if a JPEG already carries an EXIF block. */
+export function hasExif(jpeg: Uint8Array): boolean {
+  let p = 2;
+  while (p + 4 <= jpeg.length && jpeg[p] === 0xff) {
+    const m = jpeg[p + 1];
+    if (m === 0xda || m === 0xd9) return false;
+    const len = readU16(jpeg, p + 2, false);
+    if (m === 0xe1 && ascii(jpeg, p + 4, 6) === "Exif\0\0") return true;
+    p += 2 + len;
+  }
+  return false;
+}
+
+/** The JPEG with an EXIF block added right after its start marker. */
+export function withExif(jpeg: Uint8Array, segment: Uint8Array): Uint8Array {
+  return concat([jpeg.subarray(0, 2), segment, jpeg.subarray(2)]);
 }

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { ImageCard } from "./ImageCard";
 import { ViewerModal } from "../viewer/ViewerModal";
 import { CollectionOption, ImageData } from "@/types";
@@ -52,45 +52,77 @@ export function Gallery({
   const columns = useSyncExternalStore(subscribeToWidth, columnCount, () => null);
   const layout = useMemo(() => (columns ? toColumns(images, columns) : null), [images, columns]);
 
-  // Arriving from a map pin (/collections/<slug>#<photo id>): scroll to that
-  // photo, once the columns are laid out (they don't exist in the server render).
+  // The open photo is in the address (?photo=<id>): a link opens it, and the
+  // browser's Back button closes it. Older links used #<id>.
   const ready = layout !== null;
+  const indexOf = useCallback((id: string | null) => (id ? images.findIndex((image) => image.id === id) : -1), [images]);
   useEffect(() => {
     if (!ready) return;
-    const hash = window.location.hash;
-    if (hash) {
-      let id = hash.substring(1);
+    const url = new URL(window.location.href);
+    let id = url.searchParams.get("photo");
+    if (!id && url.hash) {
       try {
-        id = decodeURIComponent(id);
+        id = decodeURIComponent(url.hash.slice(1));
       } catch {
-        // keep the raw hash
-      }
-      const element = document.getElementById(id);
-      if (element) {
-        setTimeout(() => {
-          element.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        }, 100);
+        id = url.hash.slice(1);
       }
     }
+    const index = indexOf(id);
+    if (index < 0) return;
+    const open = url.searchParams.has("photo");
+    const timer = setTimeout(() => {
+      document.getElementById(images[index].id)?.scrollIntoView({ behavior: "smooth", block: "center" });
+      if (open) setSelectedIndex(index);
+    }, 100);
+    return () => clearTimeout(timer);
+    // Run once the columns exist; later changes come from clicks and history.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ready]);
+
+  useEffect(() => {
+    const onPop = () => {
+      const index = indexOf(new URL(window.location.href).searchParams.get("photo"));
+      setSelectedIndex(index >= 0 ? index : null);
+    };
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, [indexOf]);
 
   // A photo can disappear after an edit (moved to another collection) or a
   // delete; never point the viewer past the end of the list.
   const current = selectedIndex !== null && selectedIndex < images.length ? images[selectedIndex] : null;
 
-  const openModal = (index: number) => setSelectedIndex(index);
-  const closeModal = () => setSelectedIndex(null);
+  const photoUrl = (id: string | null) => {
+    const url = new URL(window.location.href);
+    if (id) url.searchParams.set("photo", id);
+    else url.searchParams.delete("photo");
+    url.hash = "";
+    return url.toString();
+  };
+
+  const openModal = (index: number) => {
+    setSelectedIndex(index);
+    window.history.pushState({ ...window.history.state, oddframedViewer: true }, "", photoUrl(images[index].id));
+  };
+  const closeModal = () => {
+    // Opened by a click here: step back, so Back/Forward stay natural.
+    if (window.history.state?.oddframedViewer) window.history.back();
+    else {
+      setSelectedIndex(null);
+      window.history.replaceState(window.history.state, "", photoUrl(null));
+    }
+  };
+  const show = (index: number) => {
+    setSelectedIndex(index);
+    window.history.replaceState(window.history.state, "", photoUrl(images[index].id));
+  };
 
   const nextImage = () => {
-    if (selectedIndex !== null && images.length > 0) {
-      setSelectedIndex((selectedIndex + 1) % images.length);
-    }
+    if (selectedIndex !== null && images.length > 0) show((selectedIndex + 1) % images.length);
   };
 
   const prevImage = () => {
-    if (selectedIndex !== null && images.length > 0) {
-      setSelectedIndex((selectedIndex - 1 + images.length) % images.length);
-    }
+    if (selectedIndex !== null && images.length > 0) show((selectedIndex - 1 + images.length) % images.length);
   };
 
   return (
@@ -105,6 +137,7 @@ export function Gallery({
                   key={image.id}
                   id={image.id}
                   src={image.src}
+                  thumb={image.thumb}
                   alt={image.title}
                   width={image.width}
                   height={image.height}
@@ -132,6 +165,7 @@ export function Gallery({
         isOpen={current !== null}
         collections={collections}
         gear={gear}
+        position={current && selectedIndex !== null ? { index: selectedIndex, total: images.length } : undefined}
         onClose={closeModal}
         onNext={nextImage}
         onPrev={prevImage}

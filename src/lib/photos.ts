@@ -1,7 +1,7 @@
 import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { formatBytes, getPhotoLimit, getStorageLimit } from "@/lib/constants";
-import { DEFAULT_COLLECTION_SLUG, slugify, titleFromSlug } from "@/lib/slug";
+import { DEFAULT_COLLECTION_SLUG, isDefaultCollection, slugify, titleFromSlug } from "@/lib/slug";
 import { validateCollectionTitle } from "@/lib/validations/collection";
 import type { PhotoInput } from "@/lib/validations/photo";
 
@@ -66,7 +66,7 @@ export async function checkQuota(supabase: SupabaseClient, userId: string, incom
  * upload time keeps its exact title (accents, capitals). Best effort.
  */
 export async function ensureCollection(supabase: SupabaseClient, userId: string, title: string, slug: string) {
-  if (slug === DEFAULT_COLLECTION_SLUG) return;
+  if (isDefaultCollection(slug)) return;
   const { data } = await supabase.from("collections").select("id").eq("user_id", userId).eq("slug", slug).maybeSingle();
   if (data) return;
   const { error } = await supabase
@@ -83,7 +83,25 @@ export interface NewPhoto {
   fileSize: number;
   width?: number | null;
   height?: number | null;
+  /** Small preview in R2 (photos/<user>/..._thumb.jpg), if one was uploaded. */
+  thumbKey?: string | null;
   input: PhotoInput;
+}
+
+/** Columns added by later migrations: left out and retried if they don't exist yet. */
+const OPTIONAL_COLUMNS = ["width", "height", "focal_length", "exposure_bias", "place", "thumb_key"];
+
+/** Drops columns that don't exist yet (PGRST204) and runs `write` again. */
+export async function withOptionalColumns<T extends { error: { code?: string; message?: string } | null }>(
+  row: Record<string, unknown>,
+  write: (row: Record<string, unknown>) => PromiseLike<T>,
+): Promise<T> {
+  let result = await write(row);
+  if (result.error?.code === "PGRST204") {
+    const trimmed = Object.fromEntries(Object.entries(row).filter(([key]) => !OPTIONAL_COLUMNS.includes(key)));
+    if (Object.keys(trimmed).length !== Object.keys(row).length) result = await write(trimmed);
+  }
+  return result;
 }
 
 /**
@@ -110,13 +128,17 @@ export async function insertPhoto(supabase: SupabaseClient, photo: NewPhoto) {
     shutter_speed: photo.input.shutterSpeed || null,
     iso: photo.input.iso || null,
     description: photo.input.description || null,
+    focal_length: photo.input.focalLength || null,
+    exposure_bias: photo.input.exposureBias || null,
+    place: photo.input.place || null,
+    thumb_key: photo.thumbKey || null,
   };
-  const dims = positive(photo.width) && positive(photo.height) ? { width: photo.width, height: photo.height } : {};
-
-  let result = await supabase.from("photos").insert({ ...row, ...dims }).select().single();
-  if (result.error?.code === "PGRST204" && Object.keys(dims).length) {
-    result = await supabase.from("photos").insert(row).select().single();
+  if (positive(photo.width) && positive(photo.height)) {
+    row.width = photo.width;
+    row.height = photo.height;
   }
+
+  const result = await withOptionalColumns(row, (r) => supabase.from("photos").insert(r).select().single());
   if (!result.error) {
     // Keep the typed name as the title only if it passes the same rules as
     // creating a collection; otherwise derive a clean title from the slug.

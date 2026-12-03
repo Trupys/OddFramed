@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { errorMessage, getRequestUser, jsonError } from '@/lib/api';
-import { allowedMimeType, deleteR2Object, newObjectKey, publicUrlFor, putObject } from '@/lib/r2';
+import { allowedMimeType, deleteR2Object, newObjectKey, publicUrlFor, putObject, thumbKeyFor, MAX_THUMB_BYTES } from '@/lib/r2';
+import { sniffPhoto } from '@/lib/photo-format';
 import { checkQuota, describeInsertError, insertPhoto } from '@/lib/photos';
 import { validatePhotoInput } from '@/lib/validations/photo';
 import { MAX_FILE_BYTES, formatBytes } from '@/lib/constants';
@@ -44,6 +45,9 @@ export async function POST(req: NextRequest) {
       aperture: field('aperture'),
       shutterSpeed: field('shutterSpeed'),
       iso: field('iso'),
+      focalLength: field('focalLength'),
+      exposureBias: field('exposureBias'),
+      place: field('place'),
       description: field('description'),
     });
     if (!validation.success || !validation.data) {
@@ -57,6 +61,17 @@ export async function POST(req: NextRequest) {
     await putObject(key, new Uint8Array(await file.arrayBuffer()), mimeType);
     uploadedKey = key;
 
+    // Optional small preview: must really be a small JPEG.
+    let thumbKey: string | null = null;
+    const thumb = formData.get('thumb');
+    if (thumb instanceof File && thumb.size > 0 && thumb.size <= MAX_THUMB_BYTES) {
+      const bytes = new Uint8Array(await thumb.arrayBuffer());
+      if (sniffPhoto(bytes) === 'jpeg') {
+        thumbKey = thumbKeyFor(key);
+        await putObject(thumbKey, bytes, 'image/jpeg');
+      }
+    }
+
     const { data: photo, error } = await insertPhoto(supabase, {
       userId: user.id,
       key,
@@ -65,12 +80,14 @@ export async function POST(req: NextRequest) {
       fileSize: file.size,
       width: Number(field('width')) || null,
       height: Number(field('height')) || null,
+      thumbKey,
       input: validation.data,
     });
 
     if (error) {
       console.error('Supabase DB Insert Error:', error);
       await deleteR2Object(key);
+      if (thumbKey) await deleteR2Object(thumbKey);
       const described = describeInsertError(error);
       return jsonError(described.status, described.error);
     }

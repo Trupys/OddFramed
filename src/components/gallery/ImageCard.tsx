@@ -5,6 +5,8 @@ import { imageSrcSet, imageUrl } from "@/lib/images";
 interface ImageCardProps {
   id: string;
   src: string;
+  /** Small preview saved at upload (used when resizing isn't on). */
+  thumb?: string;
   alt: string;
   /** Known pixel size lets the browser reserve the right space before loading. */
   width?: number;
@@ -19,6 +21,7 @@ const GRID_WIDTHS = [400, 640, 960, 1280, 1920] as const;
 export function ImageCard({
   id,
   src,
+  thumb,
   alt,
   width,
   height,
@@ -35,7 +38,7 @@ export function ImageCard({
     >
       {/* eslint-disable-next-line @next/next/no-img-element -- resized by Cloudflare, see lib/images.ts */}
       <img
-        src={srcSet ? imageUrl(src, { width: 960 }) : src}
+        src={srcSet ? imageUrl(src, { width: 960 }) : thumb ?? src}
         srcSet={srcSet}
         sizes={srcSet ? GRID_SIZES : undefined}
         width={width}

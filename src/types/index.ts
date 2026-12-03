@@ -7,6 +7,10 @@ export interface ImageMetadata {
   /** exposure time without the trailing "s", e.g. "1/500" */
   shutterSpeed: string;
   iso: string;
+  /** "16.9 mm" */
+  focalLength: string;
+  /** "+0.7 EV" */
+  exposureBias: string;
 }
 
 export interface ImageData {
@@ -15,6 +19,10 @@ export interface ImageData {
   description: string;
   /** Full-size image URL (Cloudflare R2). */
   src: string;
+  /** Small preview (about 800 px) for grids and the map, when one exists. */
+  thumb?: string;
+  /** Place name looked up from the location, e.g. "Glenfinnan, United Kingdom". */
+  place?: string;
   /** Pixel size, when known. Used to reserve space before the image loads. */
   width?: number;
   height?: number;

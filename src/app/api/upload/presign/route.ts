@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { errorMessage, getRequestUser, jsonError, readJson } from '@/lib/api';
-import { allowedMimeType, generatePresignedUploadUrl, newPendingKey } from '@/lib/r2';
+import { allowedMimeType, generatePresignedUploadUrl, newPendingKey, thumbKeyFor } from '@/lib/r2';
 import { checkQuota } from '@/lib/photos';
 import { MAX_FILE_BYTES, formatBytes } from '@/lib/constants';
 
@@ -35,11 +35,14 @@ export async function POST(req: NextRequest) {
 
     const key = newPendingKey(user.id, fileName);
     const presigned = await generatePresignedUploadUrl(key, mimeType);
+    // A small preview for galleries and the map (optional; always JPEG).
+    const thumb = body?.thumb === true ? await generatePresignedUploadUrl(thumbKeyFor(key), 'image/jpeg') : null;
 
     return NextResponse.json({
       uploadUrl: presigned.uploadUrl,
       r2Key: presigned.key,
       contentType: mimeType,
+      thumbUploadUrl: thumb?.uploadUrl ?? null,
     });
   } catch (err) {
     console.error('Presign route error:', err);

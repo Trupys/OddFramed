@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { MessageCard, messageButtonClass } from "@/components/ui/MessageCard";
 
-export const metadata = { title: "Not found | OddFramed" };
+export const metadata = { title: "Not found" };
 
 export default function NotFound() {
   return (

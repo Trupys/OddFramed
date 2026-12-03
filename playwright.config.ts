@@ -32,7 +32,6 @@ export const TEST_SERVER_ENV: Record<string, string> = {
   STRIPE_WEBHOOK_SECRET: "whsec_test_oddframed",
   SUPABASE_SERVICE_ROLE_KEY: "test-service-role-key",
   SIGNUP_IP_SECRET: "test-signup-secret",
-  EMAIL_SIGN_IN: "true",
   NEXT_TELEMETRY_DISABLED: "1",
 };
 const baseURL = process.env.BASE_URL ?? `http://127.0.0.1:${APP_PORT}`;

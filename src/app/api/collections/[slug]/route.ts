@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { errorMessage, getRequestUser, jsonError, readJson } from '@/lib/api';
 import { validateCollectionTitle } from '@/lib/validations/collection';
-import { slugify } from '@/lib/slug';
+import { DEFAULT_COLLECTION_SLUG, isDefaultCollection, slugify } from '@/lib/slug';
+import { deleteKeys, isOwnKey } from '@/lib/r2';
 
 /**
  * Renames one of the user's collections: updates its row in `collections`
@@ -85,5 +86,63 @@ export async function PATCH(req: NextRequest, context: { params: Promise<{ slug:
   } catch (err) {
     console.error('Rename collection route error:', err);
     return jsonError(500, errorMessage(err, 'Failed to rename collection'));
+  }
+}
+
+/**
+ * Deletes one of the user's collections. Body: { photos: "keep" | "delete" }.
+ * "keep" moves its photos to Unsorted; "delete" removes the photos and their
+ * files too.
+ */
+export async function DELETE(req: NextRequest, context: { params: Promise<{ slug: string }> }) {
+  try {
+    const { slug: rawSlug } = await context.params;
+    let slug = rawSlug;
+    try {
+      slug = decodeURIComponent(rawSlug);
+    } catch {
+      return jsonError(400, 'Invalid collection');
+    }
+    const { supabase, user } = await getRequestUser();
+    if (!user) return jsonError(401, 'Unauthorized');
+
+    const body = await readJson(req);
+    const mode = body?.photos === 'delete' ? 'delete' : 'keep';
+
+    const [{ data: row }, { data: photos, error: photosError }] = await Promise.all([
+      supabase.from('collections').select('id').eq('user_id', user.id).eq('slug', slug).maybeSingle(),
+      supabase.from('photos').select('*').eq('user_id', user.id).eq('collection_slug', slug),
+    ]);
+    if (photosError) return jsonError(500, 'Failed to load the collection');
+    if (!row && !photos?.length) return jsonError(404, 'Collection not found');
+
+    if (photos?.length) {
+      if (mode === 'keep') {
+        if (!isDefaultCollection(slug)) {
+          const { error } = await supabase
+            .from('photos')
+            .update({ collection_slug: DEFAULT_COLLECTION_SLUG })
+            .eq('user_id', user.id)
+            .eq('collection_slug', slug);
+          if (error) return jsonError(500, 'Failed to move the photos to Unsorted');
+        }
+      } else {
+        const { error } = await supabase.from('photos').delete().eq('user_id', user.id).eq('collection_slug', slug);
+        if (error) return jsonError(500, 'Failed to delete the photos');
+        const keys = photos
+          .flatMap((p) => [p.r2_key, p.thumb_key])
+          .filter((key): key is string => isOwnKey(key, user.id));
+        await deleteKeys(keys).catch((err) => console.error('Some photo files could not be deleted:', err));
+      }
+    }
+
+    if (row) {
+      const { error } = await supabase.from('collections').delete().eq('id', row.id).eq('user_id', user.id);
+      if (error) return jsonError(500, 'Failed to delete the collection');
+    }
+    return NextResponse.json({ success: true, deletedPhotos: mode === 'delete' ? photos?.length ?? 0 : 0 });
+  } catch (err) {
+    console.error('Delete collection route error:', err);
+    return jsonError(500, errorMessage(err, 'Failed to delete the collection'));
   }
 }

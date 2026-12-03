@@ -3,7 +3,8 @@ import { cache } from "react";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Collection, CollectionOption, ImageData } from "@/types";
 import { createClient } from "@/lib/supabase/server";
-import { DEFAULT_COLLECTION_SLUG, titleFromSlug } from "@/lib/slug";
+import { DEFAULT_COLLECTION_SLUG, LEGACY_DEFAULT_SLUG, titleFromSlug } from "@/lib/slug";
+import { publicUrlFor } from "@/lib/r2";
 
 /** A row of the `photos` table, as far as the site uses it. */
 interface PhotoRow {
@@ -26,6 +27,11 @@ interface PhotoRow {
   iso: string | number | null;
   taken_at: string | null;
   created_at: string;
+  /** Added by supabase/migrations/20261205000000_photo_details.sql */
+  focal_length?: string | null;
+  exposure_bias?: string | null;
+  place?: string | null;
+  thumb_key?: string | null;
 }
 
 /** A row of the `collections` table. */
@@ -91,6 +97,13 @@ export const getGalleryData = cache(
     ]);
 
     const images = photoRows.map(toImage).filter((image): image is ImageData => image !== null);
+
+    // Before the photo-details migration, photos without a collection used
+    // the old "new-collection" name: show them in Unsorted too (unless the
+    // user really made a collection called "New Collection").
+    if (!collectionRows.some((row) => row.slug.trim() === LEGACY_DEFAULT_SLUG)) {
+      for (const image of images) if (image.collectionSlug === LEGACY_DEFAULT_SLUG) image.collectionSlug = DEFAULT_COLLECTION_SLUG;
+    }
 
     const collections = new Map<string, Collection>();
     for (const row of collectionRows) {
@@ -163,12 +176,27 @@ function toImage(row: PhotoRow): ImageData | null {
       aperture: formatAperture(row.aperture),
       shutterSpeed: formatShutterSpeed(row.shutter_speed),
       iso: text(row.iso).replace(/^iso\s*/i, ""),
+      focalLength: text(row.focal_length),
+      exposureBias: text(row.exposure_bias),
     },
+    thumb: thumbUrl(row.thumb_key),
+    place: text(row.place) || undefined,
     location,
     collectionSlug: text(row.collection_slug) || DEFAULT_COLLECTION_SLUG,
     takenAt: text(row.taken_at) || undefined,
     createdAt: row.created_at,
   };
+}
+
+/** Public URL of the small preview, if the photo has one. */
+function thumbUrl(key: unknown): string | undefined {
+  const k = text(key);
+  if (!k) return undefined;
+  try {
+    return publicUrlFor(k);
+  } catch {
+    return undefined; // storage not configured
+  }
 }
 
 function text(value: unknown): string {

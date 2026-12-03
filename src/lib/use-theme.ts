@@ -21,16 +21,28 @@ export function applyFont(font: FontChoice) {
   document.documentElement.setAttribute("data-font", font);
 }
 
-/** With the "System" theme, follow the device when it switches between light and dark. */
+/**
+ * With the "System" theme, follow the device when it switches between light
+ * and dark. Also re-checks when the page swaps theme without a reload (e.g.
+ * signing out moves to "system", and React rewrites the class list).
+ */
 export function useSystemThemeSync() {
   useEffect(() => {
     const media = window.matchMedia(DARK_QUERY);
+    const root = document.documentElement;
     const update = () => {
-      const root = document.documentElement;
+      // toggle() with the value it already has changes nothing, so the
+      // observer below never loops.
       if (root.getAttribute("data-theme") === "system") root.classList.toggle("dark", media.matches);
     };
+    const observer = new MutationObserver(update);
+    observer.observe(root, { attributes: true, attributeFilter: ["data-theme", "class"] });
     media.addEventListener("change", update);
-    return () => media.removeEventListener("change", update);
+    update();
+    return () => {
+      observer.disconnect();
+      media.removeEventListener("change", update);
+    };
   }, []);
 }
 

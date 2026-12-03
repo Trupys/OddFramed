@@ -44,3 +44,13 @@ export function imageSrcSet(src: string, widths: readonly number[]): string | un
   if (!resizableUrl(src)) return undefined;
   return widths.map((width) => `${imageUrl(src, { width })} ${width}w`).join(", ");
 }
+
+/**
+ * The picture to show in grids, cards and map pins: a resized variant when
+ * Cloudflare resizing is on, otherwise the small preview saved at upload
+ * (older photos without one fall back to the original).
+ */
+export function previewSrc(image: { src: string; thumb?: string }, width: number, height?: number): string {
+  if (resizableUrl(image.src)) return imageUrl(image.src, { width, height, fit: height ? "cover" : "scale-down" });
+  return image.thumb ?? image.src;
+}

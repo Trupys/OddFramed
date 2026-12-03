@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { errorMessage, getRequestUser, jsonError, readJson } from '@/lib/api';
 import { deleteR2Object, isOwnKey } from '@/lib/r2';
+import { withOptionalColumns } from '@/lib/photos';
 import { validatePhotoInput } from '@/lib/validations/photo';
 import { addGear } from '@/lib/settings';
 import { slugify } from '@/lib/slug';
@@ -16,7 +17,7 @@ export async function DELETE(_req: NextRequest, context: Context) {
     // Only the owner's own photo can be found here.
     const { data: photo, error: fetchError } = await supabase
       .from('photos')
-      .select('id, user_id, r2_key')
+      .select('*')
       .eq('id', id)
       .eq('user_id', user.id)
       .maybeSingle();
@@ -37,6 +38,7 @@ export async function DELETE(_req: NextRequest, context: Context) {
 
     // Storage used is recalculated by a database trigger.
     if (isOwnKey(photo.r2_key, user.id)) await deleteR2Object(photo.r2_key);
+    if (isOwnKey(photo.thumb_key, user.id)) await deleteR2Object(photo.thumb_key);
 
     return NextResponse.json({ success: true, deletedId: id });
   } catch (err) {
@@ -51,7 +53,8 @@ export async function PATCH(req: NextRequest, context: Context) {
     const { supabase, user } = await getRequestUser();
     if (!user) return jsonError(401, 'Unauthorized');
 
-    const validation = validatePhotoInput(await readJson(req));
+    const body = await readJson(req);
+    const validation = validatePhotoInput(body);
     if (!validation.success || !validation.data) {
       return jsonError(400, validation.error || 'Invalid photo metadata');
     }
@@ -67,28 +70,33 @@ export async function PATCH(req: NextRequest, context: Context) {
       aperture,
       shutterSpeed,
       iso,
+      focalLength,
+      exposureBias,
+      place,
       description,
     } = validation.data;
 
-    const { data: photo, error: updateError } = await supabase
-      .from('photos')
-      .update({
-        title,
-        collection_slug: slugify(collectionSlug),
-        latitude: latitude ?? null,
-        longitude: longitude ?? null,
-        taken_at: takenAt || null,
-        camera: camera || null,
-        lens: lens || null,
-        aperture: aperture || null,
-        shutter_speed: shutterSpeed || null,
-        iso: iso || null,
-        description: description || null,
-      })
-      .eq('id', id)
-      .eq('user_id', user.id)
-      .select()
-      .maybeSingle();
+    const changes: Record<string, unknown> = {
+      title,
+      collection_slug: slugify(collectionSlug),
+      latitude: latitude ?? null,
+      longitude: longitude ?? null,
+      taken_at: takenAt || null,
+      camera: camera || null,
+      lens: lens || null,
+      aperture: aperture || null,
+      shutter_speed: shutterSpeed || null,
+      iso: iso || null,
+      description: description || null,
+    };
+    // Newer fields: only touched when sent (older pages don't send them).
+    if (body && 'focalLength' in body) changes.focal_length = focalLength || null;
+    if (body && 'exposureBias' in body) changes.exposure_bias = exposureBias || null;
+    if (body && 'place' in body) changes.place = place || null;
+
+    const { data: photo, error: updateError } = await withOptionalColumns(changes, (row) =>
+      supabase.from('photos').update(row).eq('id', id).eq('user_id', user.id).select().maybeSingle(),
+    );
 
     if (updateError) {
       console.error('Failed to update photo metadata:', updateError);

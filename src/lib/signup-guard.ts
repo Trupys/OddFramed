@@ -21,7 +21,9 @@ export function freeAccountsPerNetwork(): number {
 }
 const WINDOW_DAYS = 30;
 const RETENTION_DAYS = 90;
-const NEW_ACCOUNT_MS = 10 * 60 * 1000;
+// Accounts are checked once, at their first sign-in, if that is within a few
+// days of creating them (time enough to open a confirmation email).
+const NEW_ACCOUNT_MS = 3 * 86_400_000;
 
 /**
  * The visitor's address as reported by Vercel (or a local proxy in tests).
@@ -37,7 +39,6 @@ export async function recordSignup(user: User, headers: Headers): Promise<void> 
   const secret = env("SIGNUP_IP_SECRET");
   if (!secret || !hasAdminClient()) return;
 
-  // Only brand-new accounts are counted, not every later sign-in.
   const createdAt = Date.parse(user.created_at);
   if (!Number.isFinite(createdAt) || Date.now() - createdAt > NEW_ACCOUNT_MS) return;
 
@@ -48,10 +49,12 @@ export async function recordSignup(user: User, headers: Headers): Promise<void> 
   const admin = createAdminClient();
   const since = new Date(Date.now() - WINDOW_DAYS * 86_400_000).toISOString();
 
-  const { error: insertError } = await admin
+  const { data: inserted, error: insertError } = await admin
     .from("signup_ips")
-    .upsert({ user_id: user.id, ip_hash: ipHash }, { onConflict: "user_id", ignoreDuplicates: true });
+    .upsert({ user_id: user.id, ip_hash: ipHash }, { onConflict: "user_id", ignoreDuplicates: true })
+    .select("user_id");
   if (insertError) throw insertError;
+  if (!inserted?.length) return; // checked at an earlier sign-in
 
   const { count, error: countError } = await admin
     .from("signup_ips")

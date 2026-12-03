@@ -1,34 +1,45 @@
-import { NextResponse } from 'next/server';
-import { createClient } from '@/lib/supabase/server';
-import { recordSignup } from '@/lib/signup-guard';
+import { NextResponse } from "next/server";
+import type { EmailOtpType } from "@supabase/supabase-js";
+import { createClient } from "@/lib/supabase/server";
+import { finishSignIn } from "@/lib/sign-in";
 
-/** Only same-site paths like "/collections"; never "//evil.com" or "@evil.com". */
-function safeNextPath(value: string | null): string {
-  if (!value || !value.startsWith('/') || value.startsWith('//') || value.startsWith('/\\')) return '/';
-  return value;
-}
+const EMAIL_LINK_TYPES: EmailOtpType[] = ["signup", "email", "recovery", "email_change"];
 
+/**
+ * Where Google (and other providers) and email links return to.
+ *  - ?code=…: the default links, which finish in the browser that started them.
+ *  - ?token_hash=…&type=…: email templates that link here directly, which
+ *    also work when the email is opened on another device.
+ */
 export async function GET(request: Request) {
-  const { searchParams, origin } = new URL(request.url);
-  const code = searchParams.get('code');
-  const next = safeNextPath(searchParams.get('next'));
+  const { searchParams } = new URL(request.url);
+  const code = searchParams.get("code");
+  const tokenHash = searchParams.get("token_hash");
+  const type = searchParams.get("type") as EmailOtpType | null;
+  const supabase = await createClient();
 
-  if (code) {
-    const supabase = await createClient();
-    const { data, error } = await supabase.auth.exchangeCodeForSession(code);
-    if (!error) {
-      if (data.user) {
-        // Never let the free-account check break signing in.
-        try {
-          await recordSignup(data.user, request.headers);
-        } catch (err) {
-          console.error('Sign-up network check failed:', err);
-        }
-      }
-      return NextResponse.redirect(new URL(next, origin));
-    }
+  const { data, error } = code
+    ? await supabase.auth.exchangeCodeForSession(code)
+    : tokenHash && type && EMAIL_LINK_TYPES.includes(type)
+      ? await supabase.auth.verifyOtp({ token_hash: tokenHash, type })
+      : { data: { user: null }, error: true };
+
+  if (!error && data.user) {
+    // A password-reset link opens Settings to choose the new password.
+    const next = type === "recovery" ? "/settings?password=reset" : searchParams.get("next");
+    return redirect(await finishSignIn(data.user, request, next));
   }
 
-  // Return the user to the home page, which shows the sign-in card again.
-  return NextResponse.redirect(new URL('/?auth_error=true', origin));
+  // Back to the home page, which shows the sign-in card again.
+  return redirect("/?auth_error=true");
+}
+
+/**
+ * To a path on this site. Relative, so the visitor stays on the address they
+ * used; only the path, query and hash are kept, percent-encoded (headers
+ * can't carry letters like "š").
+ */
+function redirect(path: string) {
+  const url = new URL(path, "http://localhost");
+  return new NextResponse(null, { status: 307, headers: { Location: url.pathname + url.search + url.hash } });
 }

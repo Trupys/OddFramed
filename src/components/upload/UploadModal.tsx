@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
-import { Upload, X, MapPin, Calendar, ChevronLeft, Plus, AlertCircle, Edit2, CheckCircle2, Loader2, Zap, ImagePlus, ShieldCheck } from "lucide-react";
+import { Upload, X, MapPin, Calendar, ChevronLeft, Plus, AlertCircle, Edit2, CheckCircle2, Loader2, Zap, ImagePlus, ShieldCheck, Camera, Info } from "lucide-react";
 import Map from 'react-map-gl/mapbox';
 import 'mapbox-gl/dist/mapbox-gl.css';
 import { DayPicker } from 'react-day-picker';
@@ -10,7 +10,11 @@ import { format, parseISO } from 'date-fns';
 import 'react-day-picker/style.css';
 import { readPhotoMetadata, type PhotoMetadata } from '@/lib/exif';
 import { PHOTO_EXTENSIONS } from '@/lib/photo-format';
-import { preparePhoto, PhotoNotSupportedError, MAX_ORIGINAL_BYTES } from '@/lib/photo-prepare';
+import { preparePhoto, makeThumbnail, PhotoNotSupportedError, MAX_ORIGINAL_BYTES } from '@/lib/photo-prepare';
+import { suggestedTitle } from '@/lib/photo-title';
+import { placeName } from '@/lib/geocode';
+import { useFocusTrap } from '@/lib/use-focus-trap';
+import { MapPickerModal } from '@/components/viewer/MapPickerModal';
 import { formatBytes, SERVER_UPLOAD_LIMIT } from '@/lib/constants';
 import { removeLocation } from '@/lib/photo-format';
 import { PricingModal } from '@/components/pricing/PricingModal';
@@ -28,6 +32,8 @@ type UploadModalProps = {
   paymentsEnabled?: boolean;
   /** Remove GPS from the uploaded files (Settings); the map location is still saved. */
   stripLocation?: boolean;
+  /** Titles of the user's collections, offered as suggestions. */
+  collectionTitles?: string[];
 };
 
 // "image/*" lets phones offer their photo library (iPhones then hand over
@@ -49,9 +55,26 @@ function exifFields(meta: PhotoMetadata) {
     aperture: meta.aperture ?? null,
     shutterSpeed: meta.shutterSpeed ?? null,
     iso: meta.iso ?? null,
+    focalLength: meta.focalLength ?? null,
+    exposureBias: meta.exposureBias ?? null,
     width: meta.width ?? null,
     height: meta.height ?? null,
   };
+}
+
+/** "Canon EOS R6 · RF 24-70mm · 35 mm · ƒ/2.8 · 1/250s · ISO 400" */
+function cameraSummary(meta: PhotoMetadata): string {
+  return [
+    meta.camera,
+    meta.lens,
+    meta.focalLength,
+    meta.aperture && `ƒ/${meta.aperture}`,
+    meta.shutterSpeed && `${meta.shutterSpeed}s`,
+    meta.iso && `ISO ${meta.iso}`,
+    meta.exposureBias,
+  ]
+    .filter(Boolean)
+    .join(" · ");
 }
 
 type UploadItem = {
@@ -65,8 +88,15 @@ type UploadItem = {
   status?: 'pending' | 'uploading' | 'success' | 'error';
   progress?: number;
   errorMessage?: string;
+  /** This photo's own collection; empty means the batch's collection. */
   collection?: string;
   meta: PhotoMetadata;
+  /** Small preview for galleries and the map (made in the browser). */
+  thumb: File | null;
+  /** Shown on the tile and in the details, e.g. "only a small preview in this RAW file". */
+  note?: string;
+  /** Place name looked up for the location when uploading. */
+  place?: string;
 };
 
 // Helper function to resolve exact coordinates from state or location string
@@ -83,7 +113,7 @@ function getEffectiveCoordinates(item: UploadItem): { lat: number; lng: number }
   return null;
 }
 
-export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, paymentsEnabled = false, stripLocation = true }: UploadModalProps) {
+export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, paymentsEnabled = false, stripLocation = true, collectionTitles = [] }: UploadModalProps) {
   const mounted = useIsClient();
   const [items, setItems] = useState<UploadItem[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -99,6 +129,11 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
   const [isPricingModalOpen, setIsPricingModalOpen] = useState(false);
   /** Files still being read and converted (shown as "Preparing…" tiles). */
   const [preparing, setPreparing] = useState(0);
+  /** Collection for every photo in this batch (each can still have its own). */
+  const [batchCollection, setBatchCollection] = useState(defaultCollection ?? "");
+  const [isBatchMapOpen, setIsBatchMapOpen] = useState(false);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(dialogRef, isOpen && !isPricingModalOpen && !isBatchMapOpen);
   
   const [viewState, setViewState] = useState({
     longitude: 0,
@@ -141,7 +176,7 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
         // The photo's own metadata (GPS, date taken, camera settings), then a
         // version every browser can show (RAW, HEIC and TIFF become JPEG).
         const meta = await readPhotoMetadata(file, bytes);
-        const prepared = await preparePhoto(file, bytes, meta.orientation);
+        const prepared = await preparePhoto(file, bytes, { orientation: meta.orientation, tags: meta.tags, keepLocation: !stripLocation });
         meta.width = prepared.width;
         meta.height = prepared.height;
         if (stripLocation) {
@@ -151,7 +186,8 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
           prepared.file = new File([cleaned as BlobPart], prepared.file.name, { type: prepared.file.type });
         }
 
-        const url = URL.createObjectURL(prepared.file);
+        const thumb = await makeThumbnail(prepared.file).catch(() => null);
+        const url = URL.createObjectURL(thumb ?? prepared.file);
         objectUrlsRef.current.add(url);
         const gps = meta.lat !== undefined && meta.lng !== undefined ? { lat: meta.lat, lng: meta.lng } : null;
 
@@ -159,14 +195,17 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
           id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`,
           file: prepared.file,
           previewUrl: url,
-          name: file.name.replace(/\.[^.]+$/, "") || "",
-          date: meta.takenAt || new Date(file.lastModified || Date.now()).toISOString(),
+          name: suggestedTitle(file.name, meta.takenAt),
+          // No date in the file: leave it empty rather than guess "today".
+          date: meta.takenAt || "",
           location: gps ? `${gps.lat.toFixed(4)}, ${gps.lng.toFixed(4)}` : "",
           coordinates: gps || undefined,
           status: 'pending',
           progress: 0,
           meta,
-          collection: defaultCollection,
+          collection: "",
+          thumb,
+          note: prepared.note,
         };
         setItems(prev => [...prev, item]);
       } catch (error) {
@@ -211,6 +250,9 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
     if (selectedId === id) setSelectedId(null);
   };
 
+  /** The collection name a photo goes to: its own, the batch's, or Unsorted. */
+  const collectionFor = (item: UploadItem) => item.collection?.trim() || batchCollection.trim() || 'unsorted';
+
   const updateItem = <K extends keyof UploadItem>(id: string, field: K, value: UploadItem[K]) => {
     setItems(prev => prev.map(item => item.id === id ? { ...item, [field]: value } : item));
   };
@@ -232,7 +274,9 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
       const formData = new FormData();
       formData.append('file', item.file);
       formData.append('title', item.name || item.file.name);
-      formData.append('collectionSlug', item.collection || 'new-collection');
+      formData.append('collectionSlug', collectionFor(item));
+      if (item.thumb) formData.append('thumb', item.thumb);
+      if (item.place) formData.append('place', item.place);
       if (coords?.lat != null) formData.append('latitude', String(coords.lat));
       if (coords?.lng != null) formData.append('longitude', String(coords.lng));
       if (item.date) formData.append('takenAt', item.date);
@@ -302,10 +346,15 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
     return false;
   };
 
-  const uploadSingleItem = (item: UploadItem): Promise<boolean> => {
+  const uploadSingleItem = async (original: UploadItem): Promise<boolean> => {
+    updateItem(original.id, 'status', 'uploading');
+    updateItem(original.id, 'errorMessage', undefined);
+    updateItem(original.id, 'progress', 5);
+    // A place name for the photo's location ("Glenfinnan, United Kingdom").
+    const where = getEffectiveCoordinates(original);
+    const place = where ? await placeName(where.lat, where.lng) : undefined;
+    const item: UploadItem = { ...original, place };
     return new Promise((resolve) => {
-      updateItem(item.id, 'status', 'uploading');
-      updateItem(item.id, 'errorMessage', undefined);
       updateItem(item.id, 'progress', 10);
       const coords = getEffectiveCoordinates(item);
 
@@ -317,6 +366,7 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
           fileName: item.file.name,
           fileSize: item.file.size,
           contentType: item.file.type || 'image/jpeg',
+          thumb: Boolean(item.thumb),
         }),
       })
         .then(async (res) => {
@@ -329,7 +379,7 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
           }
           return res.json();
         })
-        .then(({ uploadUrl, r2Key, contentType }) => {
+        .then(({ uploadUrl, r2Key, contentType, thumbUploadUrl }) => {
           // 2. Send the file straight to photo storage.
           const xhr = new XMLHttpRequest();
           xhr.open('PUT', uploadUrl, true);
@@ -346,21 +396,27 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
             if (xhr.status >= 200 && xhr.status < 300) {
               updateItem(item.id, 'progress', 95);
 
-              // 3. Save the photo's details.
-              fetch('/api/upload/commit', {
+              // 3. Its small preview (optional: the photo still works without one),
+              //    then save the photo's details.
+              const sendThumb: Promise<unknown> =
+                item.thumb && thumbUploadUrl
+                  ? fetch(thumbUploadUrl, { method: 'PUT', headers: { 'Content-Type': 'image/jpeg' }, body: item.thumb }).catch(() => null)
+                  : Promise.resolve();
+              sendThumb.then(() => fetch('/api/upload/commit', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
                   title: item.name || item.file.name,
                   fileName: item.file.name,
                   r2Key,
-                  collectionSlug: item.collection || 'new-collection',
+                  collectionSlug: collectionFor(item),
+                  place: item.place ?? null,
                   latitude: coords?.lat ?? null,
                   longitude: coords?.lng ?? null,
                   takenAt: item.date,
                   ...exifFields(item.meta),
                 }),
-              })
+              }))
                 .then(async (commitRes) => {
                   if (!commitRes.ok) {
                     const commitErr = await commitRes.json().catch(() => ({}));
@@ -458,11 +514,36 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
     setSelectedId(item.id);
   };
 
+  // Escape steps back: closes the calendar or a warning, leaves a photo's
+  // details, then closes the window (asking first if photos are staged).
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || isUploadingGlobal || isPricingModalOpen || isBatchMapOpen) return;
+      event.preventDefault();
+      if (isCalendarOpen) setIsCalendarOpen(false);
+      else if (showWarning) setShowWarning(false);
+      else if (showDiscardWarning) setShowDiscardWarning(false);
+      else if (selectedId) setSelectedId(null);
+      else handleCloseClick();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
+
+  const missingLocation = items.filter((i) => i.status !== 'success' && !getEffectiveCoordinates(i));
+
   if (!isOpen || !mounted) return null;
 
   return createPortal(
-    <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 sm:p-6 bg-background/60 backdrop-blur-sm animate-in fade-in duration-200">
-      <div role="dialog" aria-modal="true" aria-label="Upload photos" className="relative bg-card w-full max-w-4xl max-h-[90dvh] rounded-xl shadow-2xl border border-border flex flex-col overflow-hidden">
+    <div
+      className="fixed inset-0 z-[100] flex items-center justify-center p-4 sm:p-6 bg-background/60 backdrop-blur-sm animate-in fade-in duration-200"
+      onMouseDown={(e) => {
+        // A click on the dimmed background closes the window, like Escape.
+        if (e.target === e.currentTarget && !isUploadingGlobal) handleCloseClick();
+      }}
+    >
+      <div ref={dialogRef} role="dialog" aria-modal="true" aria-label="Upload photos" className="relative bg-card w-full max-w-4xl max-h-[90dvh] rounded-xl shadow-2xl border border-border flex flex-col overflow-hidden outline-none">
         
         {/* Missing Location Warning Overlay */}
         {showWarning && (
@@ -473,12 +554,12 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
               </div>
               <h3 className="text-2xl font-bold mb-2 tracking-tight">Missing Locations</h3>
               <p className="text-muted-foreground mb-8 leading-relaxed">
-                Some photos don&apos;t have a location set. They won&apos;t appear on the interactive globe. Are you sure you want to proceed?
+                {missingLocation.length === 1 ? "One photo has" : `${missingLocation.length} photos have`} no location, so {missingLocation.length === 1 ? "it won't" : "they won't"} appear on your map. You can add a location later by editing the photo.
               </p>
               <div className="flex gap-4 w-full">
                 <button 
                   onClick={() => setShowWarning(false)}
-                  className="flex-1 py-2.5 rounded-lg border border-border font-medium hover:bg-muted transition-colors"
+                  className="flex-1 py-2.5 rounded-lg border border-border font-medium text-foreground/75 hover:text-foreground hover:border-foreground/50 transition-colors"
                 >
                   Go Back
                 </button>
@@ -507,7 +588,7 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
               <div className="flex gap-4 w-full">
                 <button 
                   onClick={() => setShowDiscardWarning(false)}
-                  className="flex-1 py-2.5 rounded-lg border border-border font-medium hover:bg-muted transition-colors"
+                  className="flex-1 py-2.5 rounded-lg border border-border font-medium text-foreground/75 hover:text-foreground hover:border-foreground/50 transition-colors"
                 >
                   Cancel
                 </button>
@@ -528,7 +609,7 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
             {selectedId ? (
               <button 
                 onClick={() => setSelectedId(null)}
-                className="p-1.5 hover:bg-muted rounded-md transition-colors flex items-center gap-1 text-sm font-medium"
+                className="p-1.5 rounded-md transition-colors flex items-center gap-1 text-sm font-medium text-foreground/75 hover:text-foreground"
               >
                 <ChevronLeft size={16} /> Gallery
               </button>
@@ -539,7 +620,8 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
           <button 
             disabled={isUploadingGlobal}
             onClick={handleCloseClick} 
-            className="p-1.5 hover:bg-muted rounded-md transition-colors text-muted-foreground hover:text-foreground disabled:opacity-50"
+            aria-label="Close"
+            className="p-1.5 rounded-md transition-colors text-muted-foreground hover:text-foreground disabled:opacity-50"
           >
             <X size={18} />
           </button>
@@ -555,7 +637,7 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
                 tabIndex={0}
                 aria-label="Choose photos to upload"
                 className={`flex-1 flex flex-col items-center justify-center text-center gap-1 px-6 py-10 sm:py-14 [@media(max-height:560px)]:py-5 rounded-xl border-2 border-dashed transition-colors cursor-pointer outline-none focus-visible:border-foreground/50 ${
-                  isDragging ? 'border-foreground/60 bg-muted/50' : 'border-border hover:border-foreground/30 hover:bg-muted/20'
+                  isDragging ? 'border-foreground/60 bg-muted/50' : 'border-border hover:border-foreground/30'
                 }`}
                 onClick={() => fileInputRef.current?.click()}
                 onKeyDown={(e) => {
@@ -571,8 +653,10 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
                 <div className="w-14 h-14 rounded-full bg-muted flex items-center justify-center mb-3 text-muted-foreground">
                   <ImagePlus size={24} strokeWidth={1.75} />
                 </div>
-                <p className="text-lg font-semibold tracking-tight">{isDragging ? 'Drop to add them' : 'Drop photos here'}</p>
-                <p className="text-sm text-muted-foreground">or</p>
+                {/* Phones and tablets can't drag files: they just choose. */}
+                <p className="text-lg font-semibold tracking-tight pointer-coarse:hidden">{isDragging ? 'Drop to add them' : 'Drop photos here'}</p>
+                <p className="text-sm text-muted-foreground pointer-coarse:hidden">or</p>
+                <p className="hidden pointer-coarse:block text-lg font-semibold tracking-tight">Add your photos</p>
                 <span className="mt-2 inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-foreground text-background text-sm font-semibold shadow-sm">
                   <Plus size={15} strokeWidth={2.5} aria-hidden /> Choose photos
                 </span>
@@ -593,9 +677,9 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
             </div>
           ) : selectedItem ? (
             // Minimal Configuration View
-            <div className="p-6 md:p-8 flex flex-col md:flex-row gap-8 lg:gap-12 animate-in fade-in slide-in-from-right-4 duration-300">
+            <div className="p-5 md:p-8 flex flex-col md:flex-row gap-6 md:gap-8 lg:gap-12 animate-in fade-in slide-in-from-right-4 duration-300">
               <div className="w-full md:w-1/2 flex flex-col items-center justify-start gap-4">
-                <div className="relative w-full aspect-square max-w-sm rounded-lg overflow-hidden border border-border bg-muted/20">
+                <div className="relative w-full aspect-[4/3] md:aspect-square max-w-sm max-h-[30dvh] md:max-h-none rounded-lg overflow-hidden border border-border bg-muted/20">
                   {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img src={selectedItem.previewUrl} alt={selectedItem.name} className="w-full h-full object-contain" />
                 </div>
@@ -609,29 +693,45 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
                       <span>{selectedItem.errorMessage} Press Done, then Try again.</span>
                     </div>
                   )}
+                  {selectedItem.note && (
+                    <div className="flex gap-2 p-3 rounded-lg bg-muted/60 border border-border text-xs text-muted-foreground">
+                      <Info size={14} className="shrink-0 mt-px" aria-hidden />
+                      <span>{selectedItem.note}</span>
+                    </div>
+                  )}
+                  {/* Camera details read from the file (editable later, in the photo's details) */}
+                  <p className="flex items-start gap-2 text-xs text-muted-foreground">
+                    <Camera size={14} className="shrink-0 mt-px" aria-hidden />
+                    <span>{cameraSummary(selectedItem.meta) || "No camera details in this file."}</span>
+                  </p>
                   {/* Title */}
                   <div className="space-y-1">
-                    <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Title</label>
+                    <label htmlFor="upload-title" className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Title</label>
                     <input 
+                      id="upload-title"
                       type="text" 
                       value={selectedItem.name}
                       disabled={isUploadingGlobal}
                       onChange={(e) => updateItem(selectedItem.id, 'name', e.target.value)}
                       className="w-full bg-transparent border-b border-border px-0 py-2 outline-none focus:border-foreground transition-colors text-base font-medium disabled:opacity-50" 
-                      placeholder="Name this photo"
+                      placeholder="Add a title"
+                      maxLength={100}
                     />
                   </div>
 
                   {/* Collection */}
                   <div className="space-y-1">
-                    <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Collection</label>
+                    <label htmlFor="upload-collection" className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Collection</label>
                     <input 
+                      id="upload-collection"
                       type="text" 
+                      list="upload-collections"
                       value={selectedItem.collection || ""}
                       disabled={isUploadingGlobal}
+                      maxLength={50}
                       onChange={(e) => updateItem(selectedItem.id, 'collection', e.target.value)}
                       className="w-full bg-transparent border-b border-border px-0 py-2 outline-none focus:border-foreground transition-colors text-base font-medium disabled:opacity-50" 
-                      placeholder="New collection (default)"
+                      placeholder={batchCollection.trim() ? `${batchCollection.trim()} (same as the others)` : "Unsorted"}
                     />
                   </div>
                   
@@ -644,7 +744,7 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
                     >
                       <Calendar size={16} className="text-muted-foreground group-hover:text-foreground transition-colors" />
                       <span className="text-base font-medium">
-                        {selectedItem.date ? format(parseISO(selectedItem.date), 'MMMM do, yyyy') : 'Select date'}
+                        {selectedItem.date ? format(parseISO(selectedItem.date), 'MMMM do, yyyy') : <span className="text-muted-foreground">No date in this photo — add one</span>}
                       </span>
                     </div>
                     
@@ -776,10 +876,39 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
           ) : (
             // Minimal Dense Gallery
             <div className="p-4 sm:p-6">
+              {!isUploadingGlobal && (
+                <div className="flex flex-col sm:flex-row sm:items-end gap-3 sm:gap-5 mb-4">
+                  <div className="flex-1 min-w-0 space-y-1">
+                    <label htmlFor="upload-batch-collection" className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
+                      Collection
+                    </label>
+                    <input
+                      id="upload-batch-collection"
+                      type="text"
+                      list="upload-collections"
+                      value={batchCollection}
+                      maxLength={50}
+                      onChange={(e) => setBatchCollection(e.target.value)}
+                      className="w-full bg-transparent border-b border-border px-0 py-2 outline-none focus:border-foreground transition-colors text-base font-medium"
+                      placeholder="Unsorted"
+                    />
+                  </div>
+                  {missingLocation.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setIsBatchMapOpen(true)}
+                      className="self-start sm:self-auto inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full border border-border bg-card text-xs font-semibold hover:border-foreground/50 transition-colors whitespace-nowrap"
+                    >
+                      <MapPin size={13} className="text-destructive" aria-hidden />
+                      {missingLocation.length === 1 ? "Set the missing location" : `Set location for ${missingLocation.length} photos`}
+                    </button>
+                  )}
+                </div>
+              )}
               <p className="text-xs text-muted-foreground mb-3">
                 {isUploadingGlobal
                   ? 'Uploading… you can keep this window open or wait for it to finish.'
-                  : 'Click a photo to change its title, collection, date or location.'}
+                  : 'Select a photo to change its title, date or location, or to give it its own collection.'}
               </p>
               <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 gap-3 auto-rows-max">
                 {items.map(item => (
@@ -820,7 +949,7 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
                         {(item.errorMessage?.includes('limit') || item.errorMessage?.includes('quota') || item.errorMessage?.includes('Quota')) && (
                           <button
                             onClick={(e) => { e.stopPropagation(); setIsPricingModalOpen(true); }}
-                            className="mt-1 px-2 py-0.5 bg-white text-destructive rounded text-[9px] font-bold hover:bg-white/90 transition-opacity flex items-center gap-1 shadow-sm"
+                            className="mt-1 px-2 py-0.5 bg-white text-destructive rounded text-[9px] font-bold opacity-90 hover:opacity-100 transition-opacity flex items-center gap-1 shadow-sm"
                           >
                             <Zap size={10} /> Upgrade
                           </button>
@@ -844,12 +973,19 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
                       </div>
                     )}
 
+                    {/* Small RAW preview, etc. */}
+                    {item.status === 'pending' && item.note && (
+                      <div className="absolute bottom-1.5 left-1.5 text-foreground bg-background shadow-sm rounded-full p-0.5" title={item.note}>
+                        <Info size={14} aria-label={item.note} />
+                      </div>
+                    )}
+
                     {/* Delete */}
                     {!isUploadingGlobal && item.status !== 'uploading' && (
                       <button 
                         onClick={(e) => removeItem(item.id, e)}
                         aria-label={`Remove ${item.name || "photo"}`}
-                        className="absolute top-1.5 right-1.5 p-1 bg-black/50 text-white rounded hover:bg-destructive transition-colors opacity-0 group-hover:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100 z-30"
+                        className="absolute top-1.5 right-1.5 p-1 bg-black/50 text-white/75 rounded hover:text-white transition-colors opacity-0 group-hover:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100 z-30"
                       >
                         <X size={14} />
                       </button>
@@ -881,7 +1017,7 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
                         fileInputRef.current?.click();
                       }
                     }}
-                    className="aspect-square rounded-md border border-dashed border-border flex flex-col items-center justify-center gap-1 text-muted-foreground hover:bg-muted/50 hover:text-foreground transition-colors cursor-pointer"
+                    className="aspect-square rounded-md border border-dashed border-border flex flex-col items-center justify-center gap-1 text-muted-foreground hover:text-foreground hover:border-foreground/40 transition-colors cursor-pointer"
                   >
                     <Plus size={22} />
                     <span className="text-[10px] font-medium">Add more</span>
@@ -894,19 +1030,19 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
 
         {/* Minimal Footer - Only visible if items exist */}
         {items.length > 0 && (
-          <div className="p-4 border-t border-border flex items-center justify-between bg-muted/10 shrink-0">
-            <div className="text-xs font-medium px-1 flex gap-4">
+          <div className="p-4 border-t border-border flex items-center justify-between gap-3 bg-muted/10 shrink-0">
+            <div className="min-w-0 text-xs font-medium px-1 flex flex-col sm:flex-row sm:gap-4 gap-0.5">
               {!selectedItem ? (
                 <>
-                  <span className="text-foreground">{items.length} photo{items.length !== 1 ? 's' : ''}</span>
-                  {items.filter(i => !i.location).length > 0 && (
-                    <span className="text-destructive flex items-center gap-1">
-                      <AlertCircle size={12}/> {items.filter(i => !i.location).length} missing location
+                  <span className="text-foreground whitespace-nowrap">{items.length} photo{items.length !== 1 ? 's' : ''}</span>
+                  {missingLocation.length > 0 && (
+                    <span className="text-destructive flex items-center gap-1 whitespace-nowrap">
+                      <AlertCircle size={12}/> {missingLocation.length} without location
                     </span>
                   )}
                 </>
               ) : (
-                <span className="text-muted-foreground">Configuring {selectedItem.name || 'photo'}</span>
+                <span className="text-muted-foreground truncate">Editing {selectedItem.name || 'photo'}</span>
               )}
             </div>
             <div className="flex gap-2">
@@ -914,7 +1050,7 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
                 <button 
                   disabled={isUploadingGlobal || items.length === 0 || preparing > 0}
                   onClick={handleUploadAttempt} 
-                  className="px-6 py-2 text-sm font-semibold bg-foreground text-background rounded-lg hover:opacity-90 transition-opacity flex items-center gap-2 shadow-sm disabled:opacity-50"
+                  className="shrink-0 whitespace-nowrap px-5 sm:px-6 py-2 text-sm font-semibold bg-foreground text-background rounded-lg hover:opacity-90 transition-opacity flex items-center gap-2 shadow-sm disabled:opacity-50"
                 >
                   {isUploadingGlobal ? (
                     <>
@@ -955,10 +1091,29 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
         ref={fileInputRef}
         onChange={handleFileChange}
       />
+      <datalist id="upload-collections">
+        {collectionTitles.map((title) => (
+          <option key={title} value={title} />
+        ))}
+        <option value="Unsorted" />
+      </datalist>
       <PricingModal
         isOpen={isPricingModalOpen}
         onClose={() => setIsPricingModalOpen(false)}
         paymentsEnabled={paymentsEnabled}
+      />
+      {/* One location for every photo that doesn't have one yet */}
+      <MapPickerModal
+        isOpen={isBatchMapOpen}
+        onClose={() => setIsBatchMapOpen(false)}
+        onSelectLocation={(lat, lng) => {
+          const without = new Set(missingLocation.map((i) => i.id));
+          setItems((prev) =>
+            prev.map((i) =>
+              without.has(i.id) ? { ...i, coordinates: { lat, lng }, location: `${lat.toFixed(4)}, ${lng.toFixed(4)}` } : i,
+            ),
+          );
+        }}
       />
     </div>,
     document.body

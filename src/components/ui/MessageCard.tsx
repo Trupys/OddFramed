@@ -14,4 +14,4 @@ export function MessageCard({ title, children, actions }: { title: string; child
 }
 
 export const messageButtonClass =
-  "px-6 py-3 border border-border/80 text-foreground/80 hover:text-foreground bg-card/30 hover:bg-muted/50 hover:border-foreground/60 transition-all rounded-full text-xs font-bold uppercase tracking-widest shadow-sm";
+  "px-6 py-3 border border-border/80 text-foreground/80 hover:text-foreground hover:border-foreground/60 transition-colors rounded-full text-xs font-bold uppercase tracking-widest";

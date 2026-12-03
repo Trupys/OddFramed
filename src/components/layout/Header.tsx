@@ -38,6 +38,9 @@ type HeaderProps = {
   stripLocation?: boolean;
 };
 
+/** Header titles for pages that aren't a collection. */
+const PAGE_TITLES: Record<string, string> = { "/settings": "Settings", "/privacy": "Privacy", "/terms": "Terms" };
+
 export function Header({ user, collectionTitles, paymentsEnabled, defaultCollection = null, stripLocation = true }: HeaderProps) {
   const pathname = usePathname();
   const params = useParams();
@@ -113,8 +116,8 @@ export function Header({ user, collectionTitles, paymentsEnabled, defaultCollect
 
   const storagePercent = Math.min(100, Math.round((userStats.storageUsed / storageLimit) * 100));
   const photoPercent = Math.min(100, Math.round((userStats.photoCount / photoLimit) * 100));
-  const isSettings = pathname === "/settings";
-  const title = currentCollection ? currentCollection.title : isSettings ? "Settings" : "OddFramed";
+  const pageTitle = PAGE_TITLES[pathname];
+  const title = currentCollection ? currentCollection.title : pageTitle ?? "OddFramed";
 
   return (
     <header
@@ -243,14 +246,14 @@ export function Header({ user, collectionTitles, paymentsEnabled, defaultCollect
                         role="menuitem"
                         href="/settings"
                         onClick={() => setIsMenuOpen(false)}
-                        className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2 text-sm hover:bg-muted rounded-md transition-colors font-medium"
+                        className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2 text-sm text-foreground/75 hover:text-foreground rounded-md transition-colors font-medium"
                       >
                         <Settings size={14} /> Settings
                       </Link>
                       <button
                         role="menuitem"
                         onClick={handleSignOut}
-                        className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2 text-sm text-destructive hover:bg-destructive/10 rounded-md transition-colors font-medium"
+                        className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2 text-sm text-destructive/75 hover:text-destructive rounded-md transition-colors font-medium"
                       >
                         <LogOut size={14} /> Sign out
                       </button>
@@ -265,6 +268,7 @@ export function Header({ user, collectionTitles, paymentsEnabled, defaultCollect
                     onUploaded={() => router.refresh()}
                     defaultCollection={currentCollection?.title ?? defaultCollection ?? undefined}
                     stripLocation={stripLocation}
+                    collectionTitles={Object.values(collectionTitles)}
                     paymentsEnabled={paymentsEnabled}
                   />
                 )}
@@ -295,16 +299,23 @@ export function Header({ user, collectionTitles, paymentsEnabled, defaultCollect
           {/* Title. Phones: fills the space between the side items. From sm up:
               exactly centered, never wider than the room the side items leave. */}
           <div className="min-w-0 flex-1 text-center z-20 sm:flex-none sm:absolute sm:left-1/2 sm:-translate-x-1/2 sm:max-w-[calc(100%-26rem)] md:max-w-[calc(100%-30rem)] xl:max-w-[calc(100%-36rem)]">
-            <Link
-              href={currentCollection ? "/collections" : "/"}
-              aria-label={currentCollection ? `${title}, back to all collections` : isSettings ? "Settings, back to the map" : "OddFramed home"}
-              title={title}
-              className="block transition-opacity hover:opacity-80"
-            >
+            {user ? (
+              <Link
+                href={currentCollection ? "/collections" : "/"}
+                aria-label={currentCollection ? `${title}, back to all collections` : pageTitle ? `${pageTitle}, back to the map` : "OddFramed home"}
+                title={title}
+                className="block transition-opacity hover:opacity-80"
+              >
+                <span className="block truncate text-lg sm:text-xl md:text-2xl font-bold uppercase tracking-tight">
+                  {title}
+                </span>
+              </Link>
+            ) : (
+              // Signed out, the logo already links home: the name is just the name.
               <span className="block truncate text-lg sm:text-xl md:text-2xl font-bold uppercase tracking-tight">
                 {title}
               </span>
-            </Link>
+            )}
           </div>
 
           <nav className="flex-none sm:flex-1 sm:min-w-0 flex justify-end items-center gap-0.5 sm:gap-1 md:gap-2 text-xs md:text-sm font-medium tracking-widest text-muted-foreground z-10">
@@ -316,7 +327,7 @@ export function Header({ user, collectionTitles, paymentsEnabled, defaultCollect
               <button
                 onClick={() => setIsUploadModalOpen(true)}
                 aria-label="Upload photos"
-                className="inline-flex items-center gap-1.5 h-9 px-2 sm:px-3 rounded-md text-foreground hover:bg-muted/70 transition-colors shrink-0"
+                className="inline-flex items-center gap-1.5 h-9 px-2 sm:px-3 rounded-md text-foreground/75 hover:text-foreground transition-colors shrink-0"
               >
                 <Upload size={17} strokeWidth={2} className="sm:-mt-px" aria-hidden />
                 <span className="hidden sm:inline">Upload</span>
@@ -328,7 +339,7 @@ export function Header({ user, collectionTitles, paymentsEnabled, defaultCollect
                 prefetch={true}
                 aria-label="Collections"
                 className={cn(
-                  "inline-flex items-center h-9 px-2 sm:px-3 rounded-md transition-colors hover:text-foreground hover:bg-muted/70 shrink-0",
+                  "inline-flex items-center h-9 px-2 sm:px-3 rounded-md transition-colors hover:text-foreground shrink-0",
                   pathname === "/collections" && "text-foreground"
                 )}
               >

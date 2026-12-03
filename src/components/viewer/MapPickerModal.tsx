@@ -71,7 +71,7 @@ export function MapPickerModal({
               e.stopPropagation();
               onClose();
             }}
-            className="p-1 rounded-full text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
+            className="p-1 rounded-full text-muted-foreground hover:text-foreground transition-colors"
           >
             <X size={20} />
           </button>
@@ -137,7 +137,7 @@ export function MapPickerModal({
               e.stopPropagation();
               onClose();
             }}
-            className="px-4 py-2 text-xs font-semibold border border-border rounded-lg hover:bg-muted transition-colors"
+            className="px-4 py-2 text-xs font-semibold border border-border rounded-lg text-foreground/75 hover:text-foreground hover:border-foreground/50 transition-colors"
           >
             Cancel
           </button>

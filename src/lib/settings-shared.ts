@@ -20,7 +20,7 @@ export interface UserSettings {
   font: FontChoice;
   cameras: string[];
   lenses: string[];
-  /** Collection slug that new uploads go to, or null for "New Collection". */
+  /** Collection slug that new uploads go to, or null for "Unsorted". */
   defaultCollection: string | null;
   /** Remove GPS from the stored photo files (the map location is kept). */
   stripLocation: boolean;

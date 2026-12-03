@@ -9,11 +9,13 @@ import type { PointFeature } from 'supercluster';
 import { ImageData } from '@/types';
 import useSupercluster from 'use-supercluster';
 import { useRouter } from 'next/navigation';
-import { imageUrl } from '@/lib/images';
+import { previewSrc } from '@/lib/images';
 import { useIsDark } from '@/lib/use-theme';
 import { useIsClient } from '@/lib/use-is-client';
 
 const WORLD_BOUNDS: BBox = [-180, -85, 180, 85];
+/** How far fitting the photos may zoom in, so one photo still shows its surroundings. */
+const FIT_MAX_ZOOM = 5;
 
 type PinProperties = { cluster: false; image: ImageData };
 
@@ -52,6 +54,9 @@ export const GlobeMap = ({ images }: { images: ImageData[] }) => {
   const [bounds, setBounds] = useState<BBox>(WORLD_BOUNDS);
   const [isMobile, setIsMobile] = useState(false);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
+  // Pins show once the map has loaded and been fitted, so a click on one is
+  // never undone by the map jumping to its fitted view.
+  const [ready, setReady] = useState(false);
   const isDark = useIsDark();
   const darkRef = useRef(isDark);
   // The map is created in the browser only, once the theme is known, so a dark
@@ -103,6 +108,24 @@ export const GlobeMap = ({ images }: { images: ImageData[] }) => {
     styledRef.current = false;
   }, [isDark]);
 
+  // The map opens fitted to every photo that has a location.
+  const fitToPhotos = useCallback((map: MapboxMap) => {
+    if (points.length === 0) return;
+    let [west, south, east, north] = [180, 90, -180, -90];
+    for (const { geometry: { coordinates: [lng, lat] } } of points) {
+      west = Math.min(west, lng);
+      east = Math.max(east, lng);
+      south = Math.min(south, lat);
+      north = Math.max(north, lat);
+    }
+    const small = map.getContainer().clientWidth < 640;
+    map.fitBounds([[west, south], [east, north]], {
+      padding: small ? 48 : 96,
+      maxZoom: FIT_MAX_ZOOM,
+      duration: 0,
+    });
+  }, [points]);
+
   const updateBounds = useCallback((map: MapboxMap) => {
     const b = map.getBounds();
     if (b) setBounds([b.getWest(), b.getSouth(), b.getEast(), b.getNorth()]);
@@ -114,7 +137,7 @@ export const GlobeMap = ({ images }: { images: ImageData[] }) => {
   }, [updateBounds]);
 
   return (
-    <div className="w-full h-(--stage-h) bg-background overflow-hidden">
+    <div className="relative w-full h-(--stage-h) bg-background overflow-hidden">
       {isClient && <Map
         {...viewState}
         styleDiffing={false}
@@ -133,10 +156,12 @@ export const GlobeMap = ({ images }: { images: ImageData[] }) => {
         }}
         onLoad={(e) => {
           styleOnce(e.target);
+          fitToPhotos(e.target);
           updateBounds(e.target);
+          setReady(true);
         }}
       >
-        {clusters.map((cluster) => {
+        {ready && clusters.map((cluster) => {
           const [lng, lat] = cluster.geometry.coordinates;
           const props = cluster.properties;
 
@@ -144,8 +169,10 @@ export const GlobeMap = ({ images }: { images: ImageData[] }) => {
             const clusterId = props.cluster_id;
             return (
               <Marker key={`cluster-${clusterId}`} longitude={lng} latitude={lat} anchor="center">
-                <div
-                  className="cursor-pointer group flex flex-col items-center"
+                <button
+                  type="button"
+                  aria-label={`${props.point_count} photos here, zoom in`}
+                  className="cursor-pointer group flex flex-col items-center rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground"
                   onClick={() => {
                     const zoom = Math.min(supercluster?.getClusterExpansionZoom(clusterId) ?? 20, 20);
                     mapRef.current?.flyTo({ center: [lng, lat], zoom });
@@ -157,42 +184,49 @@ export const GlobeMap = ({ images }: { images: ImageData[] }) => {
                   >
                     <span className="text-xs font-black text-foreground">{props.point_count}</span>
                   </div>
-                </div>
+                </button>
               </Marker>
             );
           }
 
           const img = props.image;
           const href = `/collections/${encodeURIComponent(img.collectionSlug)}`;
+          const focused = hoveredId === img.id;
           return (
-            <Marker key={img.id} longitude={lng} latitude={lat} anchor="center" style={{ zIndex: hoveredId === img.id ? 10 : 1 }}>
-              <div
-                className="cursor-pointer group flex flex-col items-center"
-                onClick={() => router.push(`${href}#${encodeURIComponent(img.id)}`)}
+            <Marker key={img.id} longitude={lng} latitude={lat} anchor="center" style={{ zIndex: focused ? 10 : 1 }}>
+              <button
+                type="button"
+                aria-label={`Open ${img.title}`}
+                data-focused={focused || undefined}
+                className="cursor-pointer group flex flex-col items-center rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground"
+                onClick={() => router.push(`${href}?photo=${encodeURIComponent(img.id)}`)}
                 onMouseEnter={() => {
                   setHoveredId(img.id);
                   router.prefetch(href);
                 }}
                 onMouseLeave={() => setHoveredId((id) => (id === img.id ? null : id))}
+                onFocus={() => setHoveredId(img.id)}
+                onBlur={() => setHoveredId((id) => (id === img.id ? null : id))}
               >
                 {/* Grows by changing its real size (not a CSS zoom), so the
                     photo is redrawn sharp at every step instead of a blurry
                     enlargement that only sharpens when the animation ends. */}
                 <div
                   style={{ "--pin": `${pinDimension}px` } as CSSProperties}
-                  className="relative flex items-center justify-center w-(--pin) h-(--pin) group-hover:w-[calc(var(--pin)*2.4)] group-hover:h-[calc(var(--pin)*2.4)] transition-[width,height,box-shadow] duration-300 ease-out rounded-lg border-2 border-white shadow-md group-hover:shadow-2xl overflow-hidden bg-muted"
+                  className="relative flex items-center justify-center w-(--pin) h-(--pin) group-hover:w-[calc(var(--pin)*2.4)] group-hover:h-[calc(var(--pin)*2.4)] group-data-focused:w-[calc(var(--pin)*2.4)] group-data-focused:h-[calc(var(--pin)*2.4)] transition-[width,height,box-shadow] duration-300 ease-out rounded-lg border-2 border-white shadow-md group-hover:shadow-2xl group-data-focused:shadow-2xl overflow-hidden bg-muted"
                 >
                   <div className="relative w-full h-full">
                     {/* eslint-disable-next-line @next/next/no-img-element -- resized by Cloudflare, see lib/images.ts */}
                     <img
-                      src={imageUrl(img.src, { width: 400, height: 400, fit: "cover" })}
-                      alt={img.title}
+                      src={previewSrc(img, 400, 400)}
+                      alt=""
+                      draggable={false}
                       className="w-full h-full object-cover"
                       decoding="async"
                     />
                   </div>
                 </div>
-              </div>
+              </button>
             </Marker>
           );
         })}

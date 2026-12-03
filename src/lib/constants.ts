@@ -1,16 +1,16 @@
-// Keep these limits in sync with public.plan_storage_limit / plan_photo_limit
-// in supabase/migrations/20261202000000_security_and_quotas.sql — the database
-// enforces them too.
+// Plan limits, about 10 MB per photo on every plan (a full-quality photo from
+// a phone or camera). The database enforces them too: keep them in sync with
+// supabase/migrations/20261206000000_plan_limits.sql.
 export const STORAGE_LIMITS: Record<string, number> = {
-  free: 200 * 1024 * 1024,          // 200 MB in bytes (Free tier)
-  pro: 50 * 1024 * 1024 * 1024,      // 50 GB in bytes
-  ultra: 1024 * 1024 * 1024 * 1024,  // 1 TB in bytes
+  free: 500 * 1024 * 1024, // 500 MB
+  pro: 25 * 1024 * 1024 * 1024, // 25 GB
+  ultra: 150 * 1024 * 1024 * 1024, // 150 GB
 };
 
 export const PHOTO_LIMITS: Record<string, number> = {
-  free: 20,     // 20 photos max for Free tier
-  pro: 1000,    // 1,000 photos for Pro tier
-  ultra: 25000, // 25,000 photos for Ultra tier
+  free: 50,
+  pro: 2500,
+  ultra: 15000,
 };
 
 /** Largest single file accepted, on any plan. */

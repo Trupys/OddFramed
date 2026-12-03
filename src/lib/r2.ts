@@ -5,6 +5,9 @@ import {
   DeleteObjectCommand,
   HeadObjectCommand,
   CopyObjectCommand,
+  GetObjectCommand,
+  ListObjectsV2Command,
+  DeleteObjectsCommand,
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { ALLOWED_IMAGE_TYPES } from "@/lib/constants";
@@ -96,6 +99,45 @@ export function newObjectKey(userId: string, fileName: string): string {
 /** A new key in the user's pending-uploads folder (direct browser uploads). */
 export function newPendingKey(userId: string, fileName: string): string {
   return `${pendingPrefix(userId)}${uniqueName(fileName)}`;
+}
+
+/** The small preview that goes with a photo key (pending or final). */
+export function thumbKeyFor(key: string): string {
+  return `${key}.thumb.jpg`;
+}
+
+/** Largest accepted small preview (they're ~800 px JPEGs, usually under 200 KB). */
+export const MAX_THUMB_BYTES = 2 * 1024 * 1024;
+
+/** Short-lived download link that saves the file under `fileName`. */
+export async function presignDownload(key: string, fileName: string, expiresIn = 300) {
+  const safe = fileName.replace(/[^\w .()-]+/g, "_").slice(0, 120) || "photo";
+  const command = new GetObjectCommand({
+    Bucket: config().bucket,
+    Key: key,
+    ResponseContentDisposition: `attachment; filename="${safe}"; filename*=UTF-8''${encodeURIComponent(fileName.slice(0, 120))}`,
+  });
+  return getSignedUrl(getR2Client(), command, { expiresIn });
+}
+
+/** Every key under a prefix (the caller checks the prefix is the user's own). */
+export async function listKeys(prefix: string): Promise<string[]> {
+  const keys: string[] = [];
+  let token: string | undefined;
+  do {
+    const page = await getR2Client().send(new ListObjectsV2Command({ Bucket: config().bucket, Prefix: prefix, ContinuationToken: token }));
+    for (const item of page.Contents ?? []) if (item.Key) keys.push(item.Key);
+    token = page.IsTruncated ? page.NextContinuationToken : undefined;
+  } while (token);
+  return keys;
+}
+
+/** Deletes many objects (1000 per request). Callers check ownership first. */
+export async function deleteKeys(keys: string[]) {
+  for (let i = 0; i < keys.length; i += 1000) {
+    const batch = keys.slice(i, i + 1000);
+    await getR2Client().send(new DeleteObjectsCommand({ Bucket: config().bucket, Delete: { Objects: batch.map((Key) => ({ Key })), Quiet: true } }));
+  }
 }
 
 /** Where a pending upload goes once committed. */

@@ -1,63 +1,107 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import Link from "next/link";
 import { Camera, FolderOpen, Globe2 } from "lucide-react";
 import { PROVIDER_NAMES as PROVIDER_LABEL, ProviderButton, type ProviderId } from "@/components/auth/ProviderButton";
-import { EmailSignIn } from "@/components/auth/EmailSignIn";
+import { EmailPasswordForm } from "@/components/auth/EmailPasswordForm";
 import { cn } from "@/lib/utils";
+import { rememberNextPage } from "@/lib/next-path";
+import { formatBytes, PHOTO_LIMITS, STORAGE_LIMITS } from "@/lib/constants";
 
 const COPY = {
   signin: {
     title: "Welcome back",
     text: "Sign in to see your photos on the map.",
     verb: "Sign in",
-    email: "Email me a link",
-    note: "New here? Any of these creates your free account.",
   },
   signup: {
     title: "Create your account",
     text: "Upload your photos and OddFramed pins each one where it was taken.",
     verb: "Sign up",
-    email: "Email me a link",
-    note: "Free plan: 200 MB and 20 photos. No card needed.",
   },
 } as const;
 
+const FREE_PLAN_NOTE = `Free plan: ${formatBytes(STORAGE_LIMITS.free)} and ${PHOTO_LIMITS.free} photos. No card needed.`;
+
+type Mode = keyof typeof COPY;
+const MODES: Mode[] = ["signin", "signup"];
+
 /**
  * The left side of the sign-in screen. Shows the ways in that are switched on
- * in Supabase (see lib/auth-methods.ts); both tabs use the same methods, as
- * signing in with a new account creates it.
+ * in Supabase (see lib/auth-methods.ts). Opens on "Create account" for a
+ * first visit and on "Sign in" once this browser has signed in before.
  */
 export function SignInPanel({
   authError,
   providers,
   email,
+  next,
+  returning = false,
 }: {
   authError?: boolean;
   providers: ProviderId[];
   email: boolean;
+  /** The page to open after signing in (from ?next=, already checked to be on this site). */
+  next?: string;
+  /** This browser has signed in before. */
+  returning?: boolean;
 }) {
-  const [mode, setMode] = useState<keyof typeof COPY>("signin");
+  const [mode, setMode] = useState<Mode>(returning ? "signin" : "signup");
   const [providerError, setProviderError] = useState<string | null>(null);
+  const tabRefs = useRef<Record<Mode, HTMLButtonElement | null>>({ signin: null, signup: null });
   const copy = COPY[mode];
   const [main, ...others] = providers.length ? providers : (["google"] as ProviderId[]);
 
+  // Remember where to go after signing in (read by lib/sign-in.ts, the last
+  // step of every sign-in method), and tidy the address bar.
+  useEffect(() => {
+    rememberNextPage(next ?? null);
+    const url = new URL(window.location.href);
+    if (url.searchParams.has("auth_error") || url.searchParams.has("next")) {
+      url.searchParams.delete("auth_error");
+      url.searchParams.delete("next");
+      window.history.replaceState(window.history.state, "", url.pathname + url.search + url.hash);
+    }
+  }, [next]);
+
+  // Arrow keys, Home and End move between the two tabs.
+  const onTabKey = (event: KeyboardEvent<HTMLButtonElement>) => {
+    const index = MODES.indexOf(mode);
+    const target =
+      event.key === "ArrowRight" ? MODES[(index + 1) % MODES.length]
+      : event.key === "ArrowLeft" ? MODES[(index + MODES.length - 1) % MODES.length]
+      : event.key === "Home" ? MODES[0]
+      : event.key === "End" ? MODES[MODES.length - 1]
+      : null;
+    if (!target) return;
+    event.preventDefault();
+    setMode(target);
+    tabRefs.current[target]?.focus();
+  };
+
   return (
     <div className="w-full max-w-sm">
-      <p className="text-[10px] font-bold uppercase tracking-widest text-muted-foreground">OddFramed</p>
-      <h1 className="text-3xl sm:text-4xl [@media(max-height:560px)]:text-2xl font-black tracking-tight mt-2">{copy.title}</h1>
+      <h1 className="text-3xl sm:text-4xl [@media(max-height:560px)]:text-2xl font-black tracking-tight">{copy.title}</h1>
       <p className="text-sm text-muted-foreground mt-3 [@media(max-height:560px)]:mt-1.5 leading-relaxed min-h-[2.75rem]">{copy.text}</p>
 
       <div role="tablist" aria-label="Sign in or create an account" className="mt-6 [@media(max-height:560px)]:mt-3 grid grid-cols-2 p-1 rounded-full bg-muted/60 border border-border text-xs font-semibold">
-        {(["signin", "signup"] as const).map((id) => (
+        {MODES.map((id) => (
           <button
             key={id}
+            ref={(el) => {
+              tabRefs.current[id] = el;
+            }}
+            id={`signin-tab-${id}`}
             type="button"
             role="tab"
             aria-selected={mode === id}
+            aria-controls="signin-panel"
+            tabIndex={mode === id ? 0 : -1}
             onClick={() => setMode(id)}
+            onKeyDown={onTabKey}
             className={cn(
-              "h-8 rounded-full transition-colors",
+              "h-8 rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground/30",
               mode === id ? "bg-card text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground",
             )}
           >
@@ -66,7 +110,7 @@ export function SignInPanel({
         ))}
       </div>
 
-      <div className="mt-5 space-y-2.5" role="tabpanel">
+      <div className="mt-5 space-y-2.5" role="tabpanel" id="signin-panel" aria-labelledby={`signin-tab-${mode}`}>
         <ProviderButton provider={main} label={`${copy.verb} with ${PROVIDER_LABEL[main]}`} onError={setProviderError} />
         {others.length > 0 && (
           <div className={cn("grid gap-2.5", others.length === 1 ? "grid-cols-1" : others.length % 3 === 0 ? "grid-cols-3" : "grid-cols-2")}>
@@ -80,10 +124,26 @@ export function SignInPanel({
             <div className="flex items-center gap-3 py-1 text-[10px] font-bold uppercase tracking-widest text-muted-foreground" aria-hidden>
               <span className="h-px flex-1 bg-border" /> or <span className="h-px flex-1 bg-border" />
             </div>
-            <EmailSignIn buttonLabel={copy.email} />
+            <EmailPasswordForm mode={mode} />
           </>
         )}
-        <p className="pt-1 text-[11px] text-muted-foreground text-center">{copy.note}</p>
+        <p className="pt-1 text-[11px] text-muted-foreground text-center">
+          {mode === "signin" ? (
+            <>
+              New here?{" "}
+              <button type="button" onClick={() => setMode("signup")} className="font-semibold text-foreground/80 hover:text-foreground transition-colors">
+                Create an account
+              </button>
+            </>
+          ) : (
+            FREE_PLAN_NOTE
+          )}
+        </p>
+        <p className="text-[10px] text-muted-foreground/80 text-center leading-relaxed">
+          Your photos stay private to you. By continuing you agree to the{" "}
+          <Link href="/terms" className="underline underline-offset-2 hover:text-foreground">Terms</Link> and{" "}
+          <Link href="/privacy" className="underline underline-offset-2 hover:text-foreground">Privacy Policy</Link>.
+        </p>
         {(authError || providerError) && (
           <p role="alert" className="text-xs text-destructive font-medium text-center">
             {providerError ?? "Sign-in didn't complete. Please try again."}
@@ -91,7 +151,8 @@ export function SignInPanel({
         )}
       </div>
 
-      <ul className="mt-8 pt-6 border-t border-border/60 space-y-3 text-sm [@media(max-height:560px)]:hidden">
+      {/* Left out where it would only fit by scrolling the side-by-side layout (the preview shows the same). */}
+      <ul className="mt-8 pt-6 border-t border-border/60 space-y-3 text-sm [@media(max-height:560px)]:hidden wide:[@media(max-height:940px)]:hidden">
         {[
           { icon: Globe2, text: "Every photo pinned on a map you can spin and zoom" },
           { icon: Camera, text: "Camera, lens, date and place read from the file" },

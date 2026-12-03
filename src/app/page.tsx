@@ -5,12 +5,15 @@ import { getSessionUser } from "@/lib/supabase/server";
 import { SignInPanel } from "@/components/auth/SignInPanel";
 import { AppPreview } from "@/components/auth/AppPreview";
 import { getSignInMethods } from "@/lib/auth-methods";
+import { cookies } from "next/headers";
+import { RETURNING_COOKIE, safeNextPath } from "@/lib/next-path";
 
-export default async function Home({ searchParams }: { searchParams: Promise<{ auth_error?: string }> }) {
+export default async function Home({ searchParams }: { searchParams: Promise<{ auth_error?: string; next?: string }> }) {
   const user = await getSessionUser();
 
   if (!user) {
-    const [{ auth_error }, methods] = await Promise.all([searchParams, getSignInMethods()]);
+    const [{ auth_error, next }, methods, cookieStore] = await Promise.all([searchParams, getSignInMethods(), cookies()]);
+    const nextPath = safeNextPath(typeof next === "string" ? next : undefined);
     // Sign-in screen: the form on the left, the site in action on the right
     // (stacked on phones). Scrolls inside itself on short screens.
     return (
@@ -19,7 +22,13 @@ export default async function Home({ searchParams }: { searchParams: Promise<{ a
             screen, it scrolls from its top instead of being cut off. */}
         <div className="flex flex-col px-5 sm:px-8 pt-8 pb-10 wide:py-6 wide:overflow-y-auto">
           <div className="my-auto mx-auto w-full max-w-sm">
-            <SignInPanel authError={Boolean(auth_error)} providers={methods.providers} email={methods.email} />
+            <SignInPanel
+              authError={Boolean(auth_error)}
+              providers={methods.providers}
+              email={methods.email}
+              next={nextPath === "/" ? undefined : nextPath}
+              returning={cookieStore.has(RETURNING_COOKIE)}
+            />
           </div>
         </div>
         <div className="flex items-center justify-center px-6 sm:px-10 pt-4 pb-14 wide:py-8 lg:px-14 wide:overflow-hidden bg-muted/30 wide:border-l border-border/60">

@@ -8,6 +8,7 @@
 
 import {
   cr3Tags,
+  crwTags,
   findXmp,
   jxlExif,
   readTiffTags,
@@ -30,8 +31,14 @@ export interface PhotoMetadata {
   iso?: string;
   width?: number;
   height?: number;
+  /** "16.9 mm" */
+  focalLength?: string;
+  /** "+0.7 EV" (only when not zero) */
+  exposureBias?: string;
   /** EXIF orientation (1–8); used when converting RAW previews. Not uploaded. */
   orientation?: number;
+  /** The raw values, to write back into converted JPEGs. Not uploaded. */
+  tags?: CameraTags;
 }
 
 const EXIFR_OPTIONS = {
@@ -67,6 +74,7 @@ async function cameraTags(data: Uint8Array, kind: PhotoKind): Promise<CameraTags
     return tiff ? exifrTags(tiff) : null;
   }
   if (kind === "cr3") return cr3Tags(data);
+  if (kind === "crw") return crwTags(data);
   const tags = await exifrTags(data);
   if (tags) return tags;
   // RAW variants exifr doesn't recognise (ORF, RW2) are still TIFF inside.
@@ -126,6 +134,12 @@ export async function readPhotoMetadata(file: File, bytes?: Uint8Array): Promise
       const iso = Array.isArray(tags.ISO) ? tags.ISO[0] : tags.ISO;
       if (isFiniteNumber(iso) && iso > 0) result.iso = String(iso);
       if (isFiniteNumber(tags.Orientation) && tags.Orientation >= 1 && tags.Orientation <= 8) result.orientation = tags.Orientation;
+      if (isFiniteNumber(tags.FocalLength) && tags.FocalLength > 0) result.focalLength = `${Math.round(tags.FocalLength * 10) / 10} mm`;
+      if (isFiniteNumber(tags.ExposureCompensation) && Math.abs(tags.ExposureCompensation) >= 0.05) {
+        const ev = Math.round(tags.ExposureCompensation * 10) / 10;
+        result.exposureBias = `${ev > 0 ? "+" : ""}${ev} EV`;
+      }
+      result.tags = tags;
     }
   } catch (error) {
     console.warn("Could not read photo metadata:", error);

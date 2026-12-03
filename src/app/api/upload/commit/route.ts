@@ -8,6 +8,8 @@ import {
   headObject,
   isOwnPendingKey,
   publicUrlFor,
+  thumbKeyFor,
+  MAX_THUMB_BYTES,
 } from '@/lib/r2';
 import { checkQuota, describeInsertError, insertPhoto } from '@/lib/photos';
 import { validatePhotoInput } from '@/lib/validations/photo';
@@ -69,6 +71,9 @@ export async function POST(req: NextRequest) {
       aperture: body?.aperture ?? null,
       shutterSpeed: body?.shutterSpeed ?? null,
       iso: body?.iso ?? null,
+      focalLength: body?.focalLength ?? null,
+      exposureBias: body?.exposureBias ?? null,
+      place: body?.place ?? null,
       description: body?.description ?? null,
     });
     if (!validation.success || !validation.data) return reject(400, validation.error || 'Invalid metadata input');
@@ -82,6 +87,19 @@ export async function POST(req: NextRequest) {
     await copyObject(pendingKey, finalKey);
     await deleteR2Object(pendingKey);
 
+    // Its small preview, if the browser sent one. The key is derived here,
+    // never taken from the request; anything odd is simply dropped.
+    let thumbKey: string | null = null;
+    const pendingThumb = thumbKeyFor(pendingKey);
+    const thumb = await headObject(pendingThumb).catch(() => null);
+    if (thumb) {
+      if (thumb.size > 0 && thumb.size <= MAX_THUMB_BYTES && thumb.contentType === 'image/jpeg') {
+        thumbKey = thumbKeyFor(finalKey);
+        await copyObject(pendingThumb, thumbKey);
+      }
+      await deleteR2Object(pendingThumb);
+    }
+
     const { data: photo, error } = await insertPhoto(supabase, {
       userId: user.id,
       key: finalKey,
@@ -90,6 +108,7 @@ export async function POST(req: NextRequest) {
       fileSize: stored.size,
       width: Number(body?.width) || null,
       height: Number(body?.height) || null,
+      thumbKey,
       input: validation.data,
     });
 
@@ -97,7 +116,10 @@ export async function POST(req: NextRequest) {
       console.error('Supabase photo insert error:', error);
       const described = describeInsertError(error);
       // 23505: a concurrent request saved this same file first; keep it.
-      if (error.code !== '23505') await deleteR2Object(finalKey);
+      if (error.code !== '23505') {
+        await deleteR2Object(finalKey);
+        if (thumbKey) await deleteR2Object(thumbKey);
+      }
       return jsonError(described.status, described.error);
     }
 

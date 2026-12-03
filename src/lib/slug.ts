@@ -1,4 +1,11 @@
-export const DEFAULT_COLLECTION_SLUG = "new-collection";
+/** Where photos go when no collection is chosen. */
+export const DEFAULT_COLLECTION_SLUG = "unsorted";
+/** The old name of that place (before supabase/migrations/20261205000000_photo_details.sql). */
+export const LEGACY_DEFAULT_SLUG = "new-collection";
+
+export function isDefaultCollection(slug: string): boolean {
+  return slug === DEFAULT_COLLECTION_SLUG || slug === LEGACY_DEFAULT_SLUG;
+}
 
 /**
  * URL-safe collection slug: "Kelionė į Paryžių" -> "kelione-i-paryziu".
@@ -21,7 +28,7 @@ export function slugify(input: string): string {
 
 /** Title for a collection that only exists as a slug on its photos. */
 export function titleFromSlug(slug: string): string {
-  if (slug === DEFAULT_COLLECTION_SLUG) return "New Collection";
+  if (isDefaultCollection(slug)) return "Unsorted";
   return slug
     .split("-")
     .filter(Boolean)
