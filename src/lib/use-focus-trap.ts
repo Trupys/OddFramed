@@ -15,7 +15,11 @@ export function useFocusTrap(ref: RefObject<HTMLElement | null>, active: boolean
     const container = ref.current;
     if (!container) return;
     const previous = document.activeElement as HTMLElement | null;
-    const items = () => Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE)).filter((el) => el.offsetParent !== null || el === document.activeElement);
+    // Not what's behind a question shown in the window (marked inert).
+    const items = () =>
+      Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(
+        (el) => (el.offsetParent !== null || el === document.activeElement) && !el.closest("[inert]"),
+      );
     // Focus the window itself first (not the first button), so nothing looks pressed.
     if (!container.contains(document.activeElement)) {
       if (!container.hasAttribute("tabindex")) container.setAttribute("tabindex", "-1");

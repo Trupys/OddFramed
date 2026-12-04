@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { X, Check, Zap, Sparkles, ShieldCheck, Loader2, Clock } from "lucide-react";
-import { formatBytes, STORAGE_LIMITS, PHOTO_LIMITS } from "@/lib/constants";
+import { PLANS } from "@/lib/plans";
 import { useFocusTrap } from "@/lib/use-focus-trap";
 
 const PLAN_ORDER = ["free", "pro", "ultra"];
@@ -61,56 +61,6 @@ export function PricingModal({ isOpen, onClose, currentPlan = "free", paymentsEn
     }
   };
 
-  const plans = [
-    {
-      id: "free",
-      name: "Free",
-      price: "$0",
-      period: "forever",
-      storage: formatBytes(STORAGE_LIMITS.free),
-      photos: `${PHOTO_LIMITS.free} Photos`,
-      description: "Great for trying out OddFramed",
-      features: [
-        "Interactive Map & 3D Globe",
-        "Automatic Location & Camera Data",
-        "Collections & Sorting",
-        `${formatBytes(STORAGE_LIMITS.free)} Cloud Storage`,
-      ],
-      popular: false,
-    },
-    {
-      id: "pro",
-      name: "Pro",
-      price: "$3.99",
-      period: "/ month",
-      storage: formatBytes(STORAGE_LIMITS.pro),
-      photos: `${PHOTO_LIMITS.pro.toLocaleString()} Photos`,
-      description: "Perfect for active photographers",
-      features: [
-        "All Free Features Included",
-        `${formatBytes(STORAGE_LIMITS.pro)} Cloud Storage`,
-        `Up to ${PHOTO_LIMITS.pro.toLocaleString()} Full-Resolution Photos`,
-        "Cancel Anytime",
-      ],
-      popular: true,
-    },
-    {
-      id: "ultra",
-      name: "Ultra",
-      price: "$9.99",
-      period: "/ month",
-      storage: formatBytes(STORAGE_LIMITS.ultra),
-      photos: `${PHOTO_LIMITS.ultra.toLocaleString()} Photos`,
-      description: "Maximum capacity for massive archives",
-      features: [
-        "All Pro Features Included",
-        `${formatBytes(STORAGE_LIMITS.ultra)} Cloud Storage`,
-        `Up to ${PHOTO_LIMITS.ultra.toLocaleString()} Full-Resolution Photos`,
-        "Cancel Anytime",
-      ],
-      popular: false,
-    },
-  ];
 
   return createPortal(
     <div
@@ -158,7 +108,7 @@ export function PricingModal({ isOpen, onClose, currentPlan = "free", paymentsEn
           )}
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-            {plans.map((plan) => {
+            {PLANS.map((plan) => {
               const isCurrent = currentPlan.toLowerCase() === plan.id;
               const isDowngrade = PLAN_ORDER.indexOf(plan.id) < PLAN_ORDER.indexOf(currentPlan.toLowerCase());
               const isLoading = loadingPlan === plan.id;

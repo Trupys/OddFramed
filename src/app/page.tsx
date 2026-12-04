@@ -8,6 +8,12 @@ import { getSignInMethods } from "@/lib/auth-methods";
 import { cookies } from "next/headers";
 import { RETURNING_COOKIE, safeNextPath } from "@/lib/next-path";
 import { getUserSettings } from "@/lib/settings";
+import { homeData } from "@/lib/site";
+import { FREE_PLAN_NOTE } from "@/lib/plans";
+import { JsonLd } from "@/components/seo/JsonLd";
+
+// The one address search engines should show for the home page (not /?next=…).
+export const metadata = { alternates: { canonical: "/" } };
 
 export default async function Home({ searchParams }: { searchParams: Promise<{ auth_error?: string; next?: string }> }) {
   const user = await getSessionUser();
@@ -19,6 +25,7 @@ export default async function Home({ searchParams }: { searchParams: Promise<{ a
     // (stacked on phones). Scrolls inside itself on short screens.
     return (
       <div className="min-h-(--stage-h) wide:h-(--stage-h) grid wide:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] bg-background">
+        <JsonLd data={homeData(FREE_PLAN_NOTE)} />
         {/* my-auto (not items-center): when the form is taller than a short
             screen, it scrolls from its top instead of being cut off. */}
         <div className="flex flex-col px-5 sm:px-8 pt-8 pb-10 wide:py-[clamp(1rem,3dvh,1.5rem)] wide:overflow-y-auto">

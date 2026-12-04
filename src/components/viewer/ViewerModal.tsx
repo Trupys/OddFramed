@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { motion, AnimatePresence } from "framer-motion";
@@ -14,6 +15,7 @@ import { validatePhotoInput } from "@/lib/validations/photo";
 import { DEFAULT_COLLECTION_SLUG, isDefaultCollection, slugify, titleFromSlug } from "@/lib/slug";
 import { imageSrcSet, imageUrl, previewSrc } from "@/lib/images";
 import { MapPickerModal } from "./MapPickerModal";
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 
 interface ViewerModalProps {
   image: ImageData | null;
@@ -162,6 +164,7 @@ export function ViewerModal({ image, isOpen, collections, gear, position, onClos
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const deleteButtonRef = useRef<HTMLButtonElement>(null);
 
   const [isEditing, setIsEditing] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
@@ -232,24 +235,35 @@ export function ViewerModal({ image, isOpen, collections, gear, position, onClos
     setPendingCollection(null);
   }
 
+  // "Keep it": back to the photo, with the keyboard on Delete again (once
+  // the photo's details are no longer inert, or it can't take the focus).
+  const closeDeleteQuestion = () => {
+    flushSync(() => {
+      setConfirmingDelete(false);
+      setDeleteError(null);
+    });
+    deleteButtonRef.current?.focus({ preventScroll: true });
+  };
+
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (!isOpen || isMapPickerOpen) return;
       if (e.key === "Escape") {
         if (confirmingDelete) {
-          setConfirmingDelete(false);
+          if (!isDeleting) closeDeleteQuestion();
         } else if (isEditing) {
           setIsEditing(false);
         } else {
           onClose();
         }
       }
-      if (!isEditing && e.key === "ArrowRight" && onNext) onNext();
-      if (!isEditing && e.key === "ArrowLeft" && onPrev) onPrev();
+      if (isEditing || confirmingDelete) return;
+      if (e.key === "ArrowRight" && onNext) onNext();
+      if (e.key === "ArrowLeft" && onPrev) onPrev();
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isOpen, isEditing, isMapPickerOpen, confirmingDelete, onClose, onNext, onPrev]);
+  });
 
   useFocusTrap(dialogRef, isOpen && !isMapPickerOpen);
 
@@ -410,7 +424,7 @@ export function ViewerModal({ image, isOpen, collections, gear, position, onClos
           onClick={onClose}
         >
 
-          <div className="absolute top-3 right-3 lg:top-8 lg:right-8 z-[70]">
+          <div className="absolute top-3 right-3 lg:top-8 lg:right-8 z-[70]" inert={confirmingDelete}>
             <button
               onClick={(e) => {
                 // Not again through the backdrop's own onClick: closing twice
@@ -426,7 +440,7 @@ export function ViewerModal({ image, isOpen, collections, gear, position, onClos
           </div>
 
 
-          <div className={`relative w-full wide:w-[60%] ${isEditing ? "h-[28dvh]" : "h-[45dvh]"} wide:h-dvh shrink-0 flex flex-col items-center justify-center p-2 wide:p-6 lg:p-12 bg-foreground/5 transition-[height] duration-300`}>
+          <div inert={confirmingDelete} className={`relative w-full wide:w-[60%] ${isEditing ? "h-[28dvh]" : "h-[45dvh]"} wide:h-dvh shrink-0 flex flex-col items-center justify-center p-2 wide:p-6 lg:p-12 bg-foreground/5 transition-[height] duration-300`}>
             
 
             <div className="absolute inset-y-0 left-1 lg:left-8 z-40 hidden wide:flex items-center">
@@ -504,6 +518,7 @@ export function ViewerModal({ image, isOpen, collections, gear, position, onClos
 
           <div
             data-viewer-details
+            inert={confirmingDelete}
             className={`w-full wide:w-[40%] flex-1 min-h-0 wide:h-dvh overflow-y-auto overflow-x-hidden overscroll-contain bg-card px-5 wide:px-8 lg:px-12 ${isEditing ? "pt-6 wide:pt-16 lg:pt-20" : "py-6 wide:pt-16 wide:pb-8 lg:pt-24 lg:pb-12"} flex flex-col border-t wide:border-t-0 wide:border-l border-border/10`}
             onClick={(e) => e.stopPropagation()}
           >
@@ -575,54 +590,31 @@ export function ViewerModal({ image, isOpen, collections, gear, position, onClos
                   {/* Actions */}
                   {!image.id.startsWith('mock-') && (
                     <div className="pt-4 w-full flex flex-col gap-2">
-                      {deleteError && (
+                      {deleteError && !confirmingDelete && (
                         <p className="text-xs text-destructive mb-1">{deleteError}</p>
                       )}
 
-                      {confirmingDelete ? (
-                        <div role="alertdialog" aria-label="Delete this photo?" className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-left">
-                          <p className="text-xs font-semibold text-foreground">Delete this photo?</p>
-                          <p className="text-[11px] text-muted-foreground mt-0.5">It&apos;s removed for good, including the file. This can&apos;t be undone.</p>
-                          <div className="flex gap-2 mt-3">
-                            <button
-                              onClick={() => setConfirmingDelete(false)}
-                              className="flex-1 py-2 px-3 rounded-lg border border-border bg-card text-foreground/75 font-medium hover:text-foreground hover:border-foreground/50 transition-colors text-xs"
-                            >
-                              Keep it
-                            </button>
-                            <button
-                              disabled={isDeleting}
-                              onClick={handleDeletePhoto}
-                              className="flex-1 flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg bg-destructive text-destructive-foreground font-medium hover:opacity-90 transition-all text-xs disabled:opacity-50"
-                            >
-                              {isDeleting ? <Loader2 size={14} className="animate-spin" /> : <Trash2 size={14} />} Delete photo
-                            </button>
-                          </div>
-                        </div>
-                      ) : (
-                        <>
-                          <div className="flex flex-wrap gap-2">
-                            <button
-                              onClick={() => setIsEditing(true)}
-                              className="flex-1 min-w-[8.5rem] whitespace-nowrap flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg border border-border bg-card text-foreground/75 font-medium hover:text-foreground hover:border-foreground/50 transition-colors text-xs"
-                            >
-                              <Edit3 size={14} /> Edit Parameters
-                            </button>
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          onClick={() => setIsEditing(true)}
+                          className="flex-1 min-w-[8.5rem] whitespace-nowrap flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg border border-border bg-card text-foreground/75 font-medium hover:text-foreground hover:border-foreground/50 transition-colors text-xs"
+                        >
+                          <Edit3 size={14} /> Edit Parameters
+                        </button>
 
-                            <button
-                              onClick={() => setConfirmingDelete(true)}
-                              className="flex-1 min-w-[8.5rem] whitespace-nowrap flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg bg-destructive/10 text-destructive/75 font-medium hover:text-destructive transition-colors text-xs"
-                            >
-                              <Trash2 size={14} /> Delete
-                            </button>
-                          </div>
-                          <div className="flex flex-wrap justify-center gap-x-5 gap-y-1 pt-1 text-[11px] font-semibold text-muted-foreground">
-                            <a href={`/api/photos/${encodeURIComponent(image.id)}/download`} className="inline-flex items-center gap-1 hover:text-foreground transition-colors">
-                              <Download size={12} aria-hidden /> Download
-                            </a>
-                          </div>
-                        </>
-                      )}
+                        <button
+                          ref={deleteButtonRef}
+                          onClick={() => setConfirmingDelete(true)}
+                          className="flex-1 min-w-[8.5rem] whitespace-nowrap flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg bg-destructive/10 text-destructive/75 font-medium hover:text-destructive transition-colors text-xs"
+                        >
+                          <Trash2 size={14} /> Delete
+                        </button>
+                      </div>
+                      <div className="flex flex-wrap justify-center gap-x-5 gap-y-1 pt-1 text-[11px] font-semibold text-muted-foreground">
+                        <a href={`/api/photos/${encodeURIComponent(image.id)}/download`} className="inline-flex items-center gap-1 hover:text-foreground transition-colors">
+                          <Download size={12} aria-hidden /> Download
+                        </a>
+                      </div>
                     </div>
                   )}
                 </div>
@@ -918,6 +910,22 @@ export function ViewerModal({ image, isOpen, collections, gear, position, onClos
               </div>
             )}
           </div>
+
+          {/* Deleting asks first, in a pop-up in the middle of the screen
+              (inline, it could end up below the fold on phones). */}
+          {confirmingDelete && (
+            <ConfirmDialog
+              icon={<Trash2 size={28} />}
+              title="Delete this photo?"
+              text={<>It&apos;s removed for good, including the file. This can&apos;t be undone.</>}
+              cancelLabel="Keep it"
+              confirmLabel="Delete photo"
+              busy={isDeleting}
+              error={deleteError}
+              onCancel={closeDeleteQuestion}
+              onConfirm={handleDeletePhoto}
+            />
+          )}
 
           {/* Interactive Map Picker Modal */}
           <MapPickerModal

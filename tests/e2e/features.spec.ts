@@ -143,6 +143,39 @@ test.describe("signed out", () => {
   const sentEmails = async () => ((await mockState()) as unknown as { emails: SentEmail[] }).emails;
   const password = (page: Page) => page.getByLabel(/^Password/);
 
+  test("search engines: titles, addresses, structured data, sitemap and the public pages", async ({ page }) => {
+    await page.goto("/");
+    await expect(page).toHaveTitle("OddFramed · Your photos on a map");
+    await expect(page.locator('link[rel="canonical"]')).toHaveAttribute("href", "https://www.oddframed.com");
+    const data = JSON.parse((await page.locator('script[type="application/ld+json"]').textContent())!);
+    expect(data["@graph"].map((item: { "@type": string }) => item["@type"])).toEqual(["WebSite", "Organization", "WebApplication"]);
+    expect(data["@graph"][0]).toMatchObject({ name: "OddFramed", url: "https://www.oddframed.com/" });
+    await expect(page.locator('a[href="/about"]')).toHaveCount(1); // "How OddFramed works", shown on tall screens
+
+    // The sign-in screen links the plans.
+    await page.getByRole("link", { name: "Free plan" }).click();
+    await expect(page).toHaveURL(/\/pricing$/);
+    await expect(page).toHaveTitle("Plans · OddFramed");
+    await expect(page.getByRole("heading", { level: 1, name: "OddFramed plans" })).toBeAttached();
+    await expect(page.getByRole("heading", { name: "Free · $0" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Pro · $3.99 / month" })).toBeVisible();
+    await expect(page.getByText("Coming soon").first()).toBeVisible(); // no payments in tests
+    expect(await page.locator('script[type="application/ld+json"]').textContent()).toContain('"@type":"BreadcrumbList"');
+
+    await page.getByRole("article").getByRole("link", { name: "About" }).click();
+    await expect(page).toHaveTitle("About · OddFramed");
+    await expect(page.getByRole("heading", { name: "How it works" })).toBeVisible();
+    await expect(page.locator('link[rel="canonical"]')).toHaveAttribute("href", "https://www.oddframed.com/about");
+    await expect(page.locator('meta[property="og:image"]')).toHaveAttribute("content", /opengraph-image\.jpg/);
+
+    const sitemap = await (await page.request.get("/sitemap.xml")).text();
+    for (const address of ["/about", "/pricing", "/privacy", "/terms"]) expect(sitemap).toContain(`https://www.oddframed.com${address}</loc>`);
+    const robots = await (await page.request.get("/robots.txt")).text();
+    expect(robots).toContain("Allow: /about");
+    expect(robots).toContain("Allow: /pricing");
+    expect(robots).toContain("Disallow: /collections");
+  });
+
   test("sign-in shows every method switched on in Supabase, including email and password", async ({ page }) => {
     await page.goto("/");
     // The mock has Google, Apple, GitHub and email switched on.
@@ -329,6 +362,7 @@ test.describe("signed in", () => {
     await page.locator('img[alt="Exif paris"]').locator("..").click(); // the tile (its hover overlay takes the click)
     await expect(page.getByPlaceholder("e.g. 35.6895, 139.6917")).toHaveValue("48.8584, 2.2945");
     await page.locator("#upload-title").fill("Eiffel at dusk");
+    await page.getByRole("switch", { name: "Different collection" }).click();
     await page.locator("#upload-collection").fill("Kelionė į Paryžių");
     await page.getByRole("button", { name: "Done" }).click();
     await page.getByRole("button", { name: /Upload All/ }).click();
@@ -382,6 +416,130 @@ test.describe("signed in", () => {
     expect(saved.taken_at).toBeNull(); // no date in the file: none is invented
     expect(saved.latitude).toBeNull();
     expect(saved.longitude).toBeNull();
+  });
+
+  test("upload: one collection for every photo, a different one for a single photo, or each its own", async ({ page }) => {
+    await page.goto("/collections");
+    await page.getByRole("button", { name: "Upload photos" }).click();
+    await page.locator('input[type="file"]').setInputFiles(["exif-paris.jpg", "arch-landscape.jpg"].map((file) => path.join(IMAGES, file)));
+    const dialog = page.getByRole("dialog", { name: "Upload photos" });
+    await expect(dialog.locator('img[alt="Arch landscape"]')).toBeVisible({ timeout: 15_000 });
+
+    // On at first: one field for every photo, offering the collections there are, or a new name.
+    const oneCollection = page.getByRole("switch", { name: "Upload into one collection" });
+    await expect(oneCollection).toHaveAttribute("aria-checked", "true");
+    const batch = page.locator("#upload-batch-collection");
+    const list = page.getByRole("listbox", { name: "Collections" });
+    await batch.click();
+    await expect(list.getByRole("option", { name: "Lisbon" })).toBeVisible();
+    await batch.fill("Summer");
+    await expect(list.getByRole("option")).toHaveText(["New collection “Summer”"]);
+    await list.getByRole("option", { name: "New collection “Summer”" }).click();
+    await expect(batch).toHaveValue("Summer");
+    await expect(list).toBeHidden();
+
+    // A photo has no collection field of its own, only "Different collection".
+    await dialog.locator('img[alt="Exif paris"]').locator("..").click();
+    await expect(page.locator("#upload-collection")).toHaveCount(0);
+    await expect(page.getByText("Goes to Summer with the others")).toBeVisible();
+    await page.getByRole("switch", { name: "Different collection" }).click();
+    await page.locator("#upload-collection").fill("ice");
+    await list.getByRole("option", { name: "Iceland" }).click();
+    await expect(page.locator("#upload-collection")).toHaveValue("Iceland");
+    await page.getByRole("button", { name: "Done" }).click();
+    await page.getByRole("button", { name: /Upload All/ }).click();
+    await page.getByRole("button", { name: "Proceed Anyway" }).click();
+    await expect(page.getByRole("heading", { name: "Upload Photos" })).toBeHidden({ timeout: 15_000 });
+    let photos = await ownerPhotos();
+    expect(photos.find((p) => p.title === "Exif paris")?.collection_slug).toBe("iceland");
+    expect(photos.find((p) => p.title === "Arch landscape")?.collection_slug).toBe("summer");
+
+    // Switched off: no shared field; each photo chooses its own (Escape closes just the list).
+    await page.getByRole("button", { name: "Upload photos" }).click();
+    await page.locator('input[type="file"]').setInputFiles(path.join(IMAGES, "arch-landscape.jpg"));
+    await expect(dialog.locator('img[alt="Arch landscape"]')).toBeVisible({ timeout: 15_000 });
+    await oneCollection.click();
+    await expect(oneCollection).toHaveAttribute("aria-checked", "false");
+    await expect(batch).toHaveCount(0);
+    await dialog.locator('img[alt="Arch landscape"]').locator("..").click();
+    await expect(page.getByRole("switch", { name: "Different collection" })).toHaveCount(0);
+    await page.locator("#upload-collection").fill("Tokyo");
+    await expect(list).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(list).toBeHidden();
+    await expect(page.locator("#upload-title")).toBeVisible(); // still on this photo
+    await page.getByRole("button", { name: "Done" }).click();
+    await page.getByRole("button", { name: /Upload All/ }).click();
+    await page.getByRole("button", { name: "Proceed Anyway" }).click();
+    await expect(page.getByRole("heading", { name: "Upload Photos" })).toBeHidden({ timeout: 15_000 });
+    photos = await ownerPhotos();
+    expect(photos.filter((p) => p.title === "Arch landscape").map((p) => p.collection_slug).sort()).toEqual(["summer", "tokyo"]);
+  });
+
+  test("upload: one bar shows the whole upload in place of the button; a failed photo doesn't stop the others", async ({ page }) => {
+    await page.goto("/collections");
+    await page.getByRole("button", { name: "Upload photos" }).click();
+    await page.locator('input[type="file"]').setInputFiles(["exif-paris.jpg", "arch-landscape.jpg"].map((file) => path.join(IMAGES, file)));
+    const dialog = page.getByRole("dialog", { name: "Upload photos" });
+    await expect(dialog.locator('img[alt="Arch landscape"]')).toBeVisible({ timeout: 15_000 });
+    // The first photo is refused by the server; photo storage is slow for the rest.
+    let starts = 0;
+    await page.route("**/api/upload/presign", (route) =>
+      ++starts === 1 ? route.fulfill({ status: 403, json: { error: "Not this one." } }) : route.continue(),
+    );
+    await page.route(/127\.0\.0\.1:54331/, async (route) => {
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      await route.continue();
+    });
+
+    await page.getByRole("button", { name: /Upload All/ }).click();
+    await page.getByRole("button", { name: "Proceed Anyway" }).click();
+    const bar = page.getByRole("progressbar", { name: "Upload progress" });
+    await expect(bar).toBeVisible();
+    await expect(page.getByRole("button", { name: /Upload All/ })).toHaveCount(0);
+    await expect(dialog).toContainText("Uploading 2 of 2");
+    await expect.poll(async () => Number(await bar.getAttribute("aria-valuenow"))).toBeGreaterThanOrEqual(50);
+
+    // The failed one stays, saying why; the other one was uploaded.
+    await expect(page.getByRole("button", { name: /Upload All/ })).toContainText("Try again", { timeout: 15_000 });
+    await expect(bar).toHaveCount(0);
+    await expect(dialog).toContainText("1 failed");
+    await expect(dialog).toContainText("Not this one.");
+    let photos = await ownerPhotos();
+    expect(photos.some((p) => p.title === "Arch landscape")).toBe(true);
+    expect(photos.some((p) => p.title === "Exif paris")).toBe(false);
+
+    // Trying again sends only the failed one, then the window closes.
+    await page.getByRole("button", { name: /Upload All/ }).click();
+    await expect(page.getByRole("heading", { name: "Upload Photos" })).toBeHidden({ timeout: 15_000 });
+    photos = await ownerPhotos();
+    expect(photos.filter((p) => p.title === "Arch landscape")).toHaveLength(1);
+    expect(photos.filter((p) => p.title === "Exif paris")).toHaveLength(1);
+  });
+
+  test("after an upload the window stays as it is until it closes, with no flash of its start", async ({ page }) => {
+    await page.goto("/");
+    await expect(page.locator(".mapboxgl-marker").first()).toBeVisible();
+    await page.getByRole("button", { name: "Upload photos" }).click();
+    await page.locator('input[type="file"]').setInputFiles(path.join(IMAGES, "exif-paris.jpg"));
+    await expect(page.getByRole("dialog").locator('img[alt="Exif paris"]')).toBeVisible({ timeout: 15_000 });
+    // Every frame from here on: once the bar shows, the Upload button and "Add more" never come back.
+    await page.evaluate(() => {
+      const w = window as unknown as { seen: string[] };
+      w.seen = [];
+      const tick = () => {
+        const dialog = document.querySelector('[role="dialog"][aria-label="Upload photos"]');
+        if (!dialog) return;
+        const state = dialog.querySelector('[role="progressbar"]') ? "bar" : dialog.querySelector('[aria-label="Add more photos"]') ? "ready" : "other";
+        if (w.seen.at(-1) !== state) w.seen.push(state);
+        requestAnimationFrame(tick);
+      };
+      tick();
+    });
+    await page.getByRole("button", { name: /Upload All/ }).click();
+    await expect(page.getByRole("dialog", { name: "Upload photos" })).toHaveCount(0, { timeout: 15_000 });
+    expect(await page.evaluate(() => (window as unknown as { seen: string[] }).seen)).toEqual(["ready", "bar"]);
+    await expect(page.locator(".mapboxgl-marker").getByRole("button", { name: "Open Exif paris" })).toBeVisible(); // on the map already
   });
 
   test("photos without a location are placed one by one, each named, and can be skipped", async ({ page }) => {
@@ -737,6 +895,34 @@ test.describe("signed in", () => {
     expect(Number((await ownerRow()).storage_used)).toBe(before - 42000);
   });
 
+  test("on a phone, deleting a photo asks in a pop-up in the middle of the screen", async ({ browser, baseURL }) => {
+    const context = await browser.newContext(PHONE);
+    await loginAs(context, baseURL!);
+    const page = await context.newPage();
+    await page.goto("/collections/lisbon");
+    await page.locator('[id="p01"]').click();
+    const del = page.getByRole("button", { name: "Delete", exact: true });
+    await del.tap();
+    const question = page.getByRole("alertdialog", { name: "Delete this photo?" });
+    await expect(question).toBeVisible();
+    const box = (await question.boundingBox())!;
+    const screen = page.viewportSize()!;
+    expect(box.y).toBeGreaterThan(0);
+    expect(box.y + box.height).toBeLessThan(screen.height);
+    expect(Math.abs(box.y + box.height / 2 - screen.height / 2)).toBeLessThan(screen.height * 0.1);
+    // The keyboard stays in the question; Escape puts it away and goes back to Delete.
+    await expect(question.getByRole("button", { name: "Keep it" })).toBeFocused();
+    for (let i = 0; i < 3; i++) {
+      await page.keyboard.press("Tab");
+      expect(await question.evaluate((el) => el.contains(document.activeElement))).toBe(true);
+    }
+    await page.keyboard.press("Escape");
+    await expect(question).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: "Alfama Rooftops" })).toBeVisible(); // still on the photo
+    await expect(del).toBeFocused();
+    await context.close();
+  });
+
   test("a profile picture from an unexpected host falls back to the initial", async ({ page, context, baseURL }) => {
     await loginAs(context, baseURL!, { ...OWNER, avatar_url: "https://images.example.com/me.png" });
     await page.goto("/collections");
@@ -944,7 +1130,7 @@ test.describe("header and settings", () => {
     await page.getByRole("button", { name: "Upload photos" }).click();
     await page.locator('input[type="file"]').setInputFiles(path.join(IMAGES, "arch-landscape.jpg"));
     await page.locator('img[alt="Arch landscape"]').locator("..").click();
-    await expect(page.locator("#upload-collection")).toHaveAttribute("placeholder", "Iceland (same as the others)");
+    await expect(page.getByText("Goes to Iceland with the others")).toBeVisible();
     await page.getByRole("button", { name: "Done" }).click();
     await expect(page.locator("#upload-batch-collection")).toHaveValue("Iceland");
   });
@@ -1332,12 +1518,13 @@ test.describe("photos, collections and your account", () => {
     await page.goto("/");
     await expect(page.locator(".mapboxgl-marker").first()).toBeVisible();
     await expect(page.getByRole("button", { name: "Show all my photos" })).toHaveCount(0); // no extra map button
-    // Iceland's and Japan's three photos each start as one bubble; Iceland's
-    // (the western one) zooms in to show its photos.
-    const bubbles = page.getByRole("button", { name: "3 photos here, zoom in" });
-    await expect(bubbles).toHaveCount(2);
-    const [a, b] = await Promise.all([bubbles.nth(0).boundingBox(), bubbles.nth(1).boundingBox()]);
-    await bubbles.nth(a!.x < b!.x ? 0 : 1).click();
+    await expect(page.getByRole("button", { name: "Reset the map" })).toHaveCount(0); // phones only
+    // Only photos that would cover each other start as a bubble: Iceland's
+    // three, and Tokyo with Kyoto. Sapporo, further north, shows on its own.
+    const iceland = page.getByRole("button", { name: "3 photos here, zoom in" });
+    await expect(iceland).toHaveCount(1);
+    await expect(page.getByRole("button", { name: "Open Sapporo Snow" })).toBeVisible();
+    await iceland.click();
     // It zooms to just around that group: its photos spread over most of the map.
     const map = (await page.locator(".mapboxgl-map").boundingBox())!;
     const spread = async () => {
@@ -1435,6 +1622,53 @@ test.describe("photos, collections and your account", () => {
     await anyPin.locator("span").last().tap(); // the card
     await expect(page).toHaveURL(/\/collections\/[a-z-]+\?photo=p\d+$/);
     await context.close();
+  });
+
+  test("on a phone, a button beside the satellite one takes the map back to the start", async ({ browser, baseURL }) => {
+    const context = await browser.newContext(PHONE);
+    await loginAs(context, baseURL!);
+    const page = await context.newPage();
+    await page.goto("/");
+    const reset = page.getByRole("button", { name: "Reset the map" });
+    await expect(reset).toBeVisible();
+    // The same round button, just left of the satellite one.
+    const [r, s] = [(await reset.boundingBox())!, (await page.getByRole("button", { name: "Satellite view" }).boundingBox())!];
+    expect([r.width, r.height, r.y]).toEqual([s.width, s.height, s.y]);
+    expect(r.x + r.width).toBeLessThan(s.x);
+    expect(s.x - (r.x + r.width)).toBeLessThan(16);
+
+    await expect(page.locator(".mapboxgl-marker").first()).toBeVisible();
+    await page.waitForTimeout(2000);
+    // Groups on the near side of the globe (Mapbox fades out the far side's).
+    const groups = page.locator('.mapboxgl-marker[style*="opacity: 1"]').getByRole("button", { name: /photos here, zoom in/ });
+    const before = await groups.count();
+    expect(before).toBeGreaterThan(0);
+    await groups.first().tap({ timeout: 5000 }); // zooms in to that group
+    await expect.poll(() => groups.count(), { timeout: 10_000 }).toBeLessThan(before);
+    await reset.tap();
+    await expect.poll(() => groups.count(), { timeout: 10_000 }).toBe(before);
+    await context.close();
+  });
+
+  test("photos group only where they would overlap", async ({ page }) => {
+    await page.goto("/");
+    await expect(page.locator(".mapboxgl-marker").first()).toBeVisible();
+    await page.waitForTimeout(2000);
+    const pins = await page
+      .locator(".mapboxgl-marker")
+      .evaluateAll((markers) =>
+        markers
+          .filter((marker) => marker.querySelector('[aria-label^="Open "]'))
+          .map((marker) => {
+            const box = marker.querySelector('[aria-label^="Open "] > span')!.getBoundingClientRect();
+            return { x: box.x + box.width / 2, y: box.y + box.height / 2, size: box.width };
+          }),
+      );
+    expect(pins.length).toBeGreaterThan(1);
+    // Photos shown on their own don't cover each other (and see the test above: far-apart ones aren't grouped).
+    for (const [i, a] of pins.entries()) {
+      for (const b of pins.slice(i + 1)) expect(Math.hypot(a.x - b.x, a.y - b.y)).toBeGreaterThan(a.size * 0.8);
+    }
   });
 
   test("Settings -> Map sets how big photos appear on the map", async ({ page }) => {

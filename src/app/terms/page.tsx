@@ -1,14 +1,18 @@
 import Link from "next/link";
 import { INSTAGRAM_URL, LegalPage } from "@/components/legal/LegalPage";
+import { pageMetadata } from "@/lib/site";
 
-export const metadata = {
+export const metadata = pageMetadata({
   title: "Terms",
   description: "The rules for using OddFramed, in plain words.",
-};
+  path: "/terms",
+});
 
 export default function TermsPage() {
   return (
     <LegalPage
+      title="Terms"
+      path="/terms"
       updated="3 December 2026"
       intro={
         <p>

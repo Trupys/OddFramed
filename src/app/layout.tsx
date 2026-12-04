@@ -8,7 +8,7 @@ import { getGalleryData } from "@/lib/gallery-provider";
 import { getUserSettings } from "@/lib/settings";
 import { DEFAULT_SETTINGS, THEME_BACKGROUND, THEME_SCRIPT } from "@/lib/settings-shared";
 import { paymentsAvailable } from "@/lib/stripe";
-import { SITE_DESCRIPTION, SITE_NAME, SITE_URL } from "@/lib/site";
+import { SITE_DESCRIPTION, SITE_NAME, SITE_TAGLINE, SITE_URL } from "@/lib/site";
 import "./globals.css";
 
 const chelseaMarket = Chelsea_Market({
@@ -35,17 +35,19 @@ const FONT_VARIABLES = [chelseaMarket, inter, fraunces, plexMono].map((f) => f.v
 // link preview picture from app/opengraph-image.png.
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),
-  title: { default: SITE_NAME, template: `%s · ${SITE_NAME}` },
+  title: { default: `${SITE_NAME} · ${SITE_TAGLINE}`, template: `%s · ${SITE_NAME}` },
   description: SITE_DESCRIPTION,
   applicationName: SITE_NAME,
+  keywords: ["photo map", "photos on a map", "travel photo map", "photo locations", "map of my photos", "photo collections", "EXIF location"],
   openGraph: {
     type: "website",
     siteName: SITE_NAME,
-    title: SITE_NAME,
+    title: `${SITE_NAME} · ${SITE_TAGLINE}`,
     description: SITE_DESCRIPTION,
     url: "/",
+    locale: "en_US",
   },
-  twitter: { card: "summary_large_image", title: SITE_NAME, description: SITE_DESCRIPTION },
+  twitter: { card: "summary_large_image", title: `${SITE_NAME} · ${SITE_TAGLINE}`, description: SITE_DESCRIPTION },
 };
 
 /** The browser's bars take the colour of the theme the user chose (or the device's). */

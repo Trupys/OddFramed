@@ -12,6 +12,7 @@ const maskMap = !process.env.VISUAL_UNMASK_MAP;
 const mapMask = (page: Page) => (maskMap ? [page.locator(".mapboxgl-canvas")] : []);
 // Windows opened over a collection page: its map, which loads at its own pace, stays out of the picture.
 const hideMap = path.join(__dirname, "hide-map.css");
+const IMAGES = path.join(__dirname, "..", "fixtures", "images");
 
 test.beforeEach(async ({ page }) => {
   await resetMock();
@@ -29,6 +30,18 @@ test("privacy page", async ({ page }) => {
   await settle(page);
   await expect(page).toHaveScreenshot("privacy.png", { fullPage: true });
 });
+
+// The public pages search engines show (besides the home page and Privacy).
+for (const [address, name] of [
+  ["/about", "about"],
+  ["/pricing", "pricing"],
+] as const) {
+  test(`${name} page`, async ({ page }) => {
+    await page.goto(address);
+    await settle(page);
+    await expect(page).toHaveScreenshot(`${name}.png`, { fullPage: true });
+  });
+}
 
 test("logged out: home shows the sign-in card over the map", async ({ page }) => {
   await page.goto("/");
@@ -82,6 +95,19 @@ test.describe("logged in", () => {
     await expect(page).toHaveScreenshot("upload-modal.png", { stylePath: hideMap });
   });
 
+  test("upload: photos going into one collection, with the list of collections open", async ({ page }) => {
+    await page.goto("/collections/lisbon");
+    await settle(page);
+    await page.getByRole("button", { name: "Upload photos" }).click();
+    await page.locator('input[type="file"]').setInputFiles(["exif-paris.jpg", "arch-landscape.jpg"].map((file) => path.join(IMAGES, file)));
+    const dialog = page.getByRole("dialog", { name: "Upload photos" });
+    await expect(dialog.locator('img[alt="Arch landscape"]')).toBeVisible({ timeout: 15_000 });
+    await page.locator("#upload-batch-collection").click();
+    await expect(page.getByRole("listbox", { name: "Collections" })).toBeVisible();
+    await page.waitForTimeout(500);
+    await expect(page).toHaveScreenshot("upload-collection-list.png", { stylePath: hideMap });
+  });
+
   test("pricing modal", async ({ page }) => {
     await page.goto("/collections/lisbon");
     await settle(page);
@@ -126,6 +152,17 @@ test.describe("logged in", () => {
       await expect(page).toHaveScreenshot(`gallery-${slug}.png`, { fullPage: true, mask: mapMask(page) });
     });
   }
+
+  test("viewer: deleting a photo asks in a pop-up", async ({ page }) => {
+    await page.goto("/collections/lisbon");
+    await settle(page);
+    await page.locator('[id="p01"]').click();
+    await expect(page.getByRole("heading", { name: "Alfama Rooftops" })).toBeVisible();
+    await page.getByRole("button", { name: "Delete", exact: true }).click();
+    await expect(page.getByRole("alertdialog", { name: "Delete this photo?" })).toBeVisible();
+    await page.waitForTimeout(800);
+    await expect(page).toHaveScreenshot("viewer-delete.png", { mask: [page.locator("[data-taken]")], stylePath: hideMap });
+  });
 
   test("viewer: view and edit mode", async ({ page }) => {
     await page.goto("/collections/lisbon");

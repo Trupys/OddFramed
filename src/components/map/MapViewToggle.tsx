@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { Map as MapIcon, Satellite } from "lucide-react";
+import { Map as MapIcon, RotateCcw, Satellite } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { MapView } from "@/lib/map-style";
 
@@ -32,6 +32,10 @@ export function MapViewSwitch({ view, onChange, className }: { view: MapView; on
   );
 }
 
+/** The round buttons on a map's corner. */
+const ROUND_BUTTON =
+  "inline-flex size-9 items-center justify-center rounded-full border border-border bg-card/90 text-foreground/75 shadow-md backdrop-blur-md transition-colors hover:text-foreground hover:border-foreground/50";
+
 /** A round button that switches a map between the map and satellite photos. */
 export function SatelliteButton({ view, onChange, className }: { view: MapView; onChange: (view: MapView) => void; className?: string }) {
   const satellite = view === "satellite";
@@ -42,12 +46,18 @@ export function SatelliteButton({ view, onChange, className }: { view: MapView; 
       aria-label="Satellite view"
       title={satellite ? "Show the map" : "Show satellite photos"}
       onClick={() => onChange(satellite ? "map" : "satellite")}
-      className={cn(
-        "inline-flex size-9 items-center justify-center rounded-full border border-border bg-card/90 text-foreground/75 shadow-md backdrop-blur-md transition-colors hover:text-foreground hover:border-foreground/50",
-        className,
-      )}
+      className={cn(ROUND_BUTTON, className)}
     >
       {satellite ? <MapIcon size={16} aria-hidden /> : <Satellite size={16} aria-hidden />}
+    </button>
+  );
+}
+
+/** A round button, like the satellite one, that takes the map back to where it started. */
+export function ResetViewButton({ onClick, className }: { onClick: () => void; className?: string }) {
+  return (
+    <button type="button" aria-label="Reset the map" title="Back to all your photos" onClick={onClick} className={cn(ROUND_BUTTON, className)}>
+      <RotateCcw size={16} aria-hidden />
     </button>
   );
 }

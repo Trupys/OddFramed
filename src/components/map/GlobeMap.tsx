@@ -17,9 +17,11 @@ import { applyMapLook, mapStyle } from '@/lib/map-style';
 import { cn } from '@/lib/utils';
 import { MAP_PIN_SIZES, type MapCardField, type MapPinSize } from '@/lib/settings-shared';
 import { PhotoCard, cardPhoto } from '@/components/map/PhotoCard';
-import { SatelliteButton, useSavedMapView } from '@/components/map/MapViewToggle';
+import { ResetViewButton, SatelliteButton, useSavedMapView } from '@/components/map/MapViewToggle';
 
 const WORLD_BOUNDS: BBox = [-180, -85, 180, 85];
+/** Where the map starts when no photo has a location yet. */
+const WORLD_VIEW = { longitude: 0, latitude: 22, zoom: 1.0 };
 /** How far fitting the photos may zoom in, so one photo still shows its surroundings. */
 const FIT_MAX_ZOOM = 5;
 /** The same on a collection's small map, where the photos are usually closer together. */
@@ -74,11 +76,7 @@ type GlobeMapProps = {
 export const GlobeMap = ({ images, cardFields, pinSize, compact = false, onOpen }: GlobeMapProps) => {
   const mapRef = useRef<MapRef>(null);
   const router = useRouter();
-  const [viewState, setViewState] = useState({
-    longitude: 0,
-    latitude: 22,
-    zoom: 1.0
-  });
+  const [viewState, setViewState] = useState(WORLD_VIEW);
   const [bounds, setBounds] = useState<BBox>(WORLD_BOUNDS);
   const [isMobile, setIsMobile] = useState(false);
   const [hover, setHover] = useState<Hover | null>(null);
@@ -132,29 +130,49 @@ export const GlobeMap = ({ images, cardFields, pinSize, compact = false, onOpen 
     ),
   [images]);
 
+  // Photos grow as the map zooms in, times the size chosen in Settings.
+  const sizeScale = MAP_PIN_SIZES.find((size) => size.id === pinSize)?.scale ?? 1;
+  const pinSizeAt = (zoom: number) => sizeScale * Math.min(compact ? 56 : 84, Math.max(32, 30 + (zoom - 1) * 4.5));
+  const pinDimension = Math.round(pinSizeAt(viewState.zoom));
+
+  // Photos group only where they would overlap: closer together on screen
+  // than one photo is wide. Groups are worked out per whole zoom level, so
+  // the distance is scaled to the zoom in between (in quarter steps, so the
+  // groups aren't redone on every frame of a zoom).
+  const steppedZoom = Math.round(viewState.zoom * 4) / 4;
+  const groupZoom = Math.floor(steppedZoom);
+  const groupRadius = Math.round(pinSizeAt(steppedZoom) * 2 ** (groupZoom - steppedZoom));
   const { clusters, supercluster } = useSupercluster({
     points,
     bounds,
-    zoom: Math.round(viewState.zoom),
-    options: { radius: 75, maxZoom: 20 }
+    zoom: groupZoom,
+    options: { radius: groupRadius, maxZoom: 20 }
   });
-
-  // Photos grow as the map zooms in, times the size chosen in Settings.
-  const sizeScale = MAP_PIN_SIZES.find((size) => size.id === pinSize)?.scale ?? 1;
-  const pinDimension = Math.round(sizeScale * Math.min(compact ? 56 : 84, Math.max(32, 30 + (viewState.zoom - 1) * 4.5)));
   // Fitting keeps the photos clear of the edges: half the largest photo, and some space.
   const edge = Math.round((compact ? 28 : 42) * sizeScale) + 16;
 
   // The map opens fitted to every photo that has a location (never smaller
   // than the whole world). jumpTo, because an instant fitBounds doesn't stick
   // on a map whose view is kept in React state.
-  const fitToPhotos = useCallback((map: MapboxMap) => {
-    if (points.length === 0) return;
+  const photosView = useCallback((map: MapboxMap) => {
+    const world = { center: [WORLD_VIEW.longitude, WORLD_VIEW.latitude] as [number, number], zoom: WORLD_VIEW.zoom };
+    if (points.length === 0) return world;
     const camera = map.cameraForBounds(boundsOf(points), { padding: fitPadding(map, FIT_SPACE, edge) });
-    if (!camera?.center) return;
+    if (!camera?.center) return world;
     const maxZoom = compact ? COMPACT_FIT_MAX_ZOOM : FIT_MAX_ZOOM;
-    map.jumpTo({ center: camera.center, zoom: Math.max(1, Math.min(camera.zoom ?? 1, maxZoom)) });
+    return { center: camera.center, zoom: Math.max(1, Math.min(camera.zoom ?? 1, maxZoom)) };
   }, [points, compact, edge]);
+  const fitToPhotos = useCallback((map: MapboxMap) => {
+    if (points.length > 0) map.jumpTo(photosView(map));
+  }, [points, photosView]);
+
+  // Back to the view the map opened with (the phone's reset button), upright.
+  const resetView = () => {
+    const map = mapRef.current?.getMap();
+    if (!map) return;
+    setHover(null);
+    map.flyTo({ ...photosView(map), bearing: 0, pitch: 0, essential: true });
+  };
 
   // A group's bubble zooms to just around its photos, at least far enough to split it.
   const openGroup = (clusterId: number, lng: number, lat: number) => {
@@ -351,6 +369,8 @@ export const GlobeMap = ({ images, cardFields, pinSize, compact = false, onOpen 
         })}
       </Map>}
       {isClient && <SatelliteButton view={view} onChange={setView} className="absolute top-3 right-3 z-10" />}
+      {/* Phones: zoomed far in, pinching back out takes a while. */}
+      {isClient && globe && <ResetViewButton onClick={resetView} className="absolute top-3 right-14 z-10" />}
       {pageCard && hover?.at && createPortal(
         <button
           type="button"

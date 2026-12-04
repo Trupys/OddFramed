@@ -4,7 +4,7 @@ import { useState } from "react";
 import { MapPin } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { MapView } from "@/lib/map-style";
-import { DEFAULT_SETTINGS } from "@/lib/settings-shared";
+import { DEFAULT_SETTINGS, type MapCardField } from "@/lib/settings-shared";
 import { PhotoCard, type CardPhoto } from "@/components/map/PhotoCard";
 import { SatelliteButton } from "@/components/map/MapViewToggle";
 
@@ -39,6 +39,9 @@ export const PREVIEW_PHOTOS: { id: string; country: string; x: string; y: string
     card: { src: "/preview/winter-road.webp", title: "Winter road", place: "Lithuania", date: "21 Jan 2024", exposure: ["ƒ/5.6", "1/320s", "ISO 400"], camera: "Nikon Z6 II · 24–120mm" },
   },
 ];
+
+/** What the small card on phones shows. */
+const PHONE_CARD: MapCardField[] = ["title", "place"];
 
 /** Made-up groups of photos (Paris, Amsterdam, Copenhagen, Prague), drawn like the map's own bubbles. */
 const CLUSTERS = [
@@ -117,10 +120,11 @@ export function AppPreview() {
         </div>
       </div>
 
-      {/* The chosen photo's card, as the map shows it: over the map's corner,
-          or under the map on phones, where it would cover the photos. */}
-      <div className="relative z-20 w-fit mx-auto mt-4 sm:absolute sm:mx-0 sm:mt-0 sm:-bottom-6 sm:-left-8 animate-[float-gentle_7s_ease-in-out_infinite] motion-reduce:animate-none [@media(max-height:560px)]:hidden">
-        <PhotoCard key={shown.id} photo={shown.card} fields={DEFAULT_SETTINGS.mapCard} className="animate-pop-in origin-top sm:origin-bottom-left" />
+      {/* The chosen photo's card, as the map shows it, over the map's corner.
+          Phones get a smaller one (name and place), clear of the other photos. */}
+      <div className="absolute z-20 -bottom-6 -left-2 w-[40%] sm:w-auto sm:-left-8 animate-[float-gentle_7s_ease-in-out_infinite] motion-reduce:animate-none [@media(max-height:560px)]:hidden">
+        <PhotoCard key={`${shown.id}-small`} photo={shown.card} fields={PHONE_CARD} small className="w-full sm:hidden animate-pop-in origin-bottom-left" />
+        <PhotoCard key={shown.id} photo={shown.card} fields={DEFAULT_SETTINGS.mapCard} className="hidden sm:block animate-pop-in origin-bottom-left" />
       </div>
 
       <div className="absolute -top-4 -right-2 sm:-right-5 rounded-full border border-border bg-card shadow-lg px-3 py-1.5 text-[10px] sm:text-[11px] font-semibold flex items-center gap-1.5 animate-[float-gentle_8s_ease-in-out_infinite_1s] motion-reduce:animate-none">

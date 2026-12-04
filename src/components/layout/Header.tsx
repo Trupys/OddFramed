@@ -39,7 +39,7 @@ type HeaderProps = {
 };
 
 /** Header titles for pages that aren't a collection. */
-const PAGE_TITLES: Record<string, string> = { "/settings": "Settings", "/privacy": "Privacy", "/terms": "Terms" };
+const PAGE_TITLES: Record<string, string> = { "/settings": "Settings", "/about": "About", "/pricing": "Plans", "/privacy": "Privacy", "/terms": "Terms" };
 
 export function Header({ user, collectionTitles, paymentsEnabled, defaultCollection = null, stripLocation = true }: HeaderProps) {
   const pathname = usePathname();

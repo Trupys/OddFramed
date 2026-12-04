@@ -35,9 +35,10 @@ export function cardPhoto(image: ImageData): CardPhoto {
 /**
  * A photo with the details the user chose (Settings -> Map): shown when
  * pointing at a pin on the map, and on the sign-in screen's preview.
- * Made of spans, so it can sit inside the pin's button.
+ * Made of spans, so it can sit inside the pin's button. `small`: tighter, for
+ * the sign-in preview on phones.
  */
-export function PhotoCard({ photo, fields, className }: { photo: CardPhoto; fields: readonly MapCardField[]; className?: string }) {
+export function PhotoCard({ photo, fields, small = false, className }: { photo: CardPhoto; fields: readonly MapCardField[]; small?: boolean; className?: string }) {
   const show = (field: MapCardField) => fields.includes(field);
   const title = show("title") && photo.title;
   const place = show("place") && photo.place;
@@ -51,10 +52,10 @@ export function PhotoCard({ photo, fields, className }: { photo: CardPhoto; fiel
       {/* eslint-disable-next-line @next/next/no-img-element -- resized by Cloudflare or a stored preview, see lib/images.ts */}
       <img src={photo.src} alt="" width={480} height={320} className="block w-full aspect-[3/2] object-cover bg-muted" />
       {details && (
-        <span className="block p-3 space-y-2">
+        <span className={cn("block", small ? "px-2 py-1.5 space-y-1" : "p-3 space-y-2")}>
           {(title || place || date) && (
             <span className="block">
-              {title && <span className="block text-sm font-bold tracking-tight truncate">{title}</span>}
+              {title && <span className={cn("block font-bold tracking-tight", small ? "text-xs line-clamp-2" : "text-sm truncate")}>{title}</span>}
               {place && <span className="block text-[9px] font-extrabold uppercase tracking-widest text-muted-foreground mt-0.5 truncate">{place}</span>}
               {date && <span className="block text-[10px] text-muted-foreground mt-0.5">{date}</span>}
             </span>

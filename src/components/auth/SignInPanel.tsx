@@ -7,7 +7,7 @@ import { PROVIDER_NAMES as PROVIDER_LABEL, ProviderButton, type ProviderId } fro
 import { EmailPasswordForm } from "@/components/auth/EmailPasswordForm";
 import { cn } from "@/lib/utils";
 import { rememberNextPage } from "@/lib/next-path";
-import { formatBytes, PHOTO_LIMITS, STORAGE_LIMITS } from "@/lib/constants";
+import { FREE_PLAN_LIMITS } from "@/lib/plans";
 
 const COPY = {
   signin: {
@@ -21,8 +21,6 @@ const COPY = {
     verb: "Sign up",
   },
 } as const;
-
-const FREE_PLAN_NOTE = `Free plan: ${formatBytes(STORAGE_LIMITS.free)} and ${PHOTO_LIMITS.free} photos. No card needed.`;
 
 type Mode = keyof typeof COPY;
 const MODES: Mode[] = ["signin", "signup"];
@@ -136,7 +134,9 @@ export function SignInPanel({
               </button>
             </>
           ) : (
-            FREE_PLAN_NOTE
+            <>
+              <Link href="/pricing" className="underline underline-offset-2 hover:text-foreground">Free plan</Link>: {FREE_PLAN_LIMITS}. No card needed.
+            </>
           )}
         </p>
         <p className="text-[10px] text-muted-foreground/80 text-center leading-relaxed">
@@ -164,6 +164,11 @@ export function SignInPanel({
             <span>{text}</span>
           </li>
         ))}
+        <li className="pl-7 text-xs">
+          <Link href="/about" className="font-semibold text-muted-foreground hover:text-foreground transition-colors">
+            How OddFramed works →
+          </Link>
+        </li>
       </ul>
     </div>
   );

@@ -22,6 +22,8 @@ import { useIsClient } from '@/lib/use-is-client';
 import { useIsDark } from '@/lib/use-theme';
 import { applyMapLook, mapStyle, type MapView } from '@/lib/map-style';
 import { MapViewSwitch } from '@/components/map/MapViewToggle';
+import { Switch } from '@/components/ui/Switch';
+import { CollectionPicker } from '@/components/upload/CollectionPicker';
 
 type UploadModalProps = {
   isOpen: boolean;
@@ -92,8 +94,13 @@ type UploadItem = {
   status?: 'pending' | 'uploading' | 'success' | 'error';
   progress?: number;
   errorMessage?: string;
-  /** This photo's own collection; empty means the batch's collection. */
+  /**
+   * This photo's own collection: used when the photos don't all go to one
+   * collection, or when this one is set to go to a different one.
+   */
   collection?: string;
+  /** "Different collection": this photo skips the one collection the others go to. */
+  ownCollection?: boolean;
   meta: PhotoMetadata;
   /** Small preview for galleries and the map (made in the browser). */
   thumb: File | null;
@@ -113,14 +120,25 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
   const [showWarning, setShowWarning] = useState(false);
   const [showDiscardWarning, setShowDiscardWarning] = useState(false);
   const [isCalendarOpen, setIsCalendarOpen] = useState(false);
-  const [isUploadingGlobal, setIsUploadingGlobal] = useState(false);
+  /**
+   * idle: choosing photos and details. uploading: the progress bar shows and
+   * nothing can change. done: every photo is up; the window stays exactly as
+   * it is until it closes (no jump back to its start first).
+   */
+  const [phase, setPhase] = useState<'idle' | 'uploading' | 'done'>('idle');
+  const isUploadingGlobal = phase !== 'idle';
+  /** The photos in the current (or last) upload, for the overall progress bar. */
+  const [runIds, setRunIds] = useState<string[]>([]);
+  const closeTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const [mapView, setMapView] = useState<MapView>('map');
   const miniMapRef = useRef<MapRef>(null);
   const isDark = useIsDark();
   const [isPricingModalOpen, setIsPricingModalOpen] = useState(false);
   /** Files still being read and converted (shown as "Preparing…" tiles). */
   const [preparing, setPreparing] = useState(0);
-  /** Collection for every photo in this batch (each can still have its own). */
+  /** All photos go to one collection (the switch above the photos), unless one is set to a different one. */
+  const [oneCollection, setOneCollection] = useState(true);
+  /** That one collection. */
   const [batchCollection, setBatchCollection] = useState(defaultCollection ?? "");
   /** Photos being given a location one after another: their ids, which one is open, and the last spot picked. */
   const [locating, setLocating] = useState<{ ids: string[]; at: number; last?: { lat: number; lng: number } } | null>(null);
@@ -144,6 +162,7 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
     const objectUrls = objectUrlsRef.current;
     return () => {
       objectUrls.forEach(url => URL.revokeObjectURL(url));
+      clearTimeout(closeTimer.current);
     };
   }, []);
 
@@ -249,8 +268,18 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
     if (selectedId === id) setSelectedId(null);
   };
 
-  /** The collection name a photo goes to: its own, the batch's, or Unsorted. */
-  const collectionFor = (item: UploadItem) => item.collection?.trim() || batchCollection.trim() || 'unsorted';
+  /** Where a photo goes when the photos don't share one collection and it has none of its own. */
+  const fallbackCollection = defaultCollection?.trim() || 'Unsorted';
+  /** The collection name a photo goes to. */
+  const collectionFor = (item: UploadItem) => {
+    const own = item.collection?.trim();
+    if (oneCollection) return (item.ownCollection && own) || batchCollection.trim() || 'unsorted';
+    return own || fallbackCollection;
+  };
+  /** The user's collections, offered in the collection fields. */
+  const collectionOptions = [
+    ...new Set([...collectionTitles, ...(collectionTitles.some((t) => t.toLowerCase() === 'unsorted') ? [] : ['Unsorted'])]),
+  ];
 
   const updateItem = <K extends keyof UploadItem>(id: string, field: K, value: UploadItem[K]) => {
     setItems(prev => prev.map(item => item.id === id ? { ...item, [field]: value } : item));
@@ -460,31 +489,33 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
     });
   };
 
+  // One photo after another; one that fails is marked and the rest carry on.
   const executeUpload = async () => {
     setShowWarning(false);
-    setIsUploadingGlobal(true);
+    const batch = items.filter(i => i.status !== 'success');
+    setRunIds(batch.map((i) => i.id));
+    setPhase('uploading');
 
-    const pendingItems = items.filter(i => i.status !== 'success');
-    let uploadedCount = 0;
-    for (const item of pendingItems) {
-      if (await uploadSingleItem(item)) uploadedCount += 1;
+    let uploaded = 0;
+    let failed = 0;
+    for (const item of batch) {
+      if (await uploadSingleItem(item)) uploaded += 1;
+      else failed += 1;
     }
 
-    setIsUploadingGlobal(false);
     // Show the new photos on the map, in collections and in the usage bars.
-    if (uploadedCount > 0) onUploaded?.();
-
-    setItems(currentItems => {
-      const remainingErrors = currentItems.filter(i => i.status === 'error');
-      if (remainingErrors.length === 0) {
-        setTimeout(() => {
-          setItems([]);
-          setSelectedId(null);
-          onClose();
-        }, 1200);
-      }
-      return currentItems;
-    });
+    if (uploaded > 0) onUploaded?.();
+    if (failed > 0) {
+      // The failed photos stay, with what went wrong, to try again.
+      setPhase('idle');
+      return;
+    }
+    setPhase('done');
+    closeTimer.current = setTimeout(() => {
+      setItems([]);
+      setSelectedId(null);
+      onClose();
+    }, 900);
   };
 
   const handleCloseClick = () => {
@@ -500,7 +531,7 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
     setSelectedId(null);
     setShowWarning(false);
     setShowDiscardWarning(false);
-    setIsUploadingGlobal(false);
+    setPhase('idle');
     onClose();
   };
 
@@ -541,6 +572,14 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
 
   const missingLocation = items.filter((i) => i.status !== 'success' && !i.coordinates);
   const waiting = items.filter((i) => i.status !== 'success').length;
+  const failedCount = items.filter((i) => i.status === 'error').length;
+
+  // The whole upload's progress: finished photos (uploaded or failed) count in full.
+  const run = runIds.flatMap((id) => items.find((i) => i.id === id) ?? []);
+  const finished = run.filter((i) => i.status === 'success' || i.status === 'error').length;
+  const overall = run.length
+    ? Math.round(run.reduce((sum, i) => sum + (i.status === 'success' || i.status === 'error' ? 100 : i.status === 'uploading' ? i.progress ?? 0 : 0), 0) / run.length)
+    : 0;
 
   // Placing the photos without a location, one at a time.
   const startLocating = () => {
@@ -748,21 +787,52 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
                     />
                   </div>
 
-                  {/* Collection */}
-                  <div className="space-y-1">
-                    <label htmlFor="upload-collection" className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Collection</label>
-                    <input 
-                      id="upload-collection"
-                      type="text" 
-                      list="upload-collections"
-                      value={selectedItem.collection || ""}
-                      disabled={isUploadingGlobal}
-                      maxLength={50}
-                      onChange={(e) => updateItem(selectedItem.id, 'collection', e.target.value)}
-                      className="w-full bg-transparent border-b border-border px-0 py-2 outline-none focus:border-foreground transition-colors text-base font-medium disabled:opacity-50" 
-                      placeholder={batchCollection.trim() ? `${batchCollection.trim()} (same as the others)` : "Unsorted"}
-                    />
-                  </div>
+                  {/* Collection: with the others (unless "Different collection"), or its own */}
+                  {oneCollection ? (
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-4">
+                        <div className="min-w-0">
+                          <p id="upload-own-collection-label" className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Different collection</p>
+                          {!selectedItem.ownCollection && (
+                            <p className="text-[11px] text-muted-foreground mt-0.5 truncate">
+                              Goes to {batchCollection.trim() || 'Unsorted'} with the others
+                            </p>
+                          )}
+                        </div>
+                        <Switch
+                          checked={Boolean(selectedItem.ownCollection)}
+                          onChange={(on) => updateItem(selectedItem.id, 'ownCollection', on)}
+                          labelledBy="upload-own-collection-label"
+                          disabled={isUploadingGlobal}
+                        />
+                      </div>
+                      {selectedItem.ownCollection && (
+                        <div>
+                          <label htmlFor="upload-collection" className="sr-only">Collection for this photo</label>
+                          <CollectionPicker
+                            id="upload-collection"
+                            value={selectedItem.collection || ""}
+                            onChange={(value) => updateItem(selectedItem.id, 'collection', value)}
+                            options={collectionOptions}
+                            placeholder="Choose or type a collection"
+                            disabled={isUploadingGlobal}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="space-y-1">
+                      <label htmlFor="upload-collection" className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Collection</label>
+                      <CollectionPicker
+                        id="upload-collection"
+                        value={selectedItem.collection || ""}
+                        onChange={(value) => updateItem(selectedItem.id, 'collection', value)}
+                        options={collectionOptions}
+                        placeholder={fallbackCollection}
+                        disabled={isUploadingGlobal}
+                      />
+                    </div>
+                  )}
                   
                   {/* Custom Date Picker */}
                   <div className="space-y-1 relative">
@@ -930,27 +1000,39 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
           ) : (
             // Minimal Dense Gallery
             <div className="p-4 sm:p-6">
-              {!isUploadingGlobal && (
-                <div className="space-y-1 mb-4">
-                  <label htmlFor="upload-batch-collection" className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
-                    Collection
-                  </label>
-                  <input
-                    id="upload-batch-collection"
-                    type="text"
-                    list="upload-collections"
-                    value={batchCollection}
-                    maxLength={50}
-                    onChange={(e) => setBatchCollection(e.target.value)}
-                    className="w-full bg-transparent border-b border-border px-0 py-2 outline-none focus:border-foreground transition-colors text-base font-medium"
-                    placeholder="Unsorted"
-                  />
+              {/* Stays while uploading (disabled), so nothing jumps. */}
+              <div className="mb-4 space-y-3">
+                <div className="flex items-center justify-between gap-4">
+                  <div className="min-w-0">
+                    <p id="upload-one-collection-label" className="text-sm font-semibold">Upload into one collection</p>
+                    <p className="text-xs text-muted-foreground mt-0.5">
+                      {oneCollection ? 'Every photo goes here. Open a photo to send it somewhere else.' : 'Open each photo to choose its collection.'}
+                    </p>
+                  </div>
+                  <Switch checked={oneCollection} onChange={setOneCollection} labelledBy="upload-one-collection-label" disabled={isUploadingGlobal} />
                 </div>
-              )}
-              <p className="text-xs text-muted-foreground mb-3">
-                {isUploadingGlobal
-                  ? 'Uploading… you can keep this window open or wait for it to finish.'
-                  : 'Select a photo to change its details.'}
+                {oneCollection && (
+                  <div className="space-y-1">
+                    <label htmlFor="upload-batch-collection" className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
+                      Collection
+                    </label>
+                    <CollectionPicker
+                      id="upload-batch-collection"
+                      value={batchCollection}
+                      onChange={setBatchCollection}
+                      options={collectionOptions}
+                      placeholder="Unsorted"
+                      disabled={isUploadingGlobal}
+                    />
+                  </div>
+                )}
+              </div>
+              <p className="text-xs text-muted-foreground mb-3" aria-live="polite">
+                {phase === 'uploading'
+                  ? 'Uploading… keep this window open until it finishes.'
+                  : phase === 'done'
+                    ? 'All uploaded.'
+                    : 'Select a photo to change its details.'}
               </p>
               <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 gap-3 auto-rows-max">
                 {items.map(item => (
@@ -1046,8 +1128,10 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
                   </div>
                 ))}
 
-                {/* Add More Tile */}
-                {!isUploadingGlobal && (
+                {/* Add More Tile (its space kept while uploading, so the grid doesn't move) */}
+                {isUploadingGlobal ? (
+                  <div className="aspect-square" aria-hidden />
+                ) : (
                   <div 
                     onClick={() => fileInputRef.current?.click()}
                     role="button"
@@ -1074,10 +1158,22 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
         {items.length > 0 && (
           <div className="p-4 border-t border-border flex items-center justify-between gap-3 bg-muted/10 shrink-0">
             <div className="min-w-0 text-xs font-medium px-1 flex flex-col sm:flex-row sm:gap-4 gap-0.5">
-              {!selectedItem ? (
+              {!selectedItem && isUploadingGlobal ? (
+                <span className="text-foreground whitespace-nowrap inline-flex items-center gap-1.5" aria-live="polite">
+                  {phase === 'done' ? (
+                    <>
+                      <CheckCircle2 size={14} className="text-green-600 dark:text-green-400" aria-hidden />
+                      {run.length === 1 ? 'Uploaded' : `All ${run.length} uploaded`}
+                    </>
+                  ) : (
+                    `Uploading ${Math.min(finished + 1, run.length)} of ${run.length}`
+                  )}
+                </span>
+              ) : !selectedItem ? (
                 <span className="text-foreground whitespace-nowrap inline-flex items-center gap-1.5">
                   {items.length} photo{items.length !== 1 ? 's' : ''}
-                  {missingLocation.length > 0 && !isUploadingGlobal && (
+                  {failedCount > 0 && <span className="text-destructive">· {failedCount} failed</span>}
+                  {missingLocation.length > 0 && (
                     // Marked "No location" on their tiles; this places them one by one.
                     <button
                       type="button"
@@ -1095,28 +1191,36 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
               )}
             </div>
             <div className="flex gap-2">
-              {!selectedItem ? (
+              {!selectedItem && isUploadingGlobal ? (
+                // The whole upload, in place of the button (each photo shows its own on its tile).
+                <div
+                  role="progressbar"
+                  aria-label="Upload progress"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={overall}
+                  aria-valuetext={`${overall}%, ${finished} of ${run.length} photos done`}
+                  className="h-9 w-40 sm:w-64 flex items-center gap-3"
+                >
+                  <div className="h-2 flex-1 rounded-full bg-muted overflow-hidden">
+                    <div className="h-full rounded-full bg-foreground transition-[width] duration-300 ease-out" style={{ width: `${overall}%` }} />
+                  </div>
+                  <span className="w-9 text-right text-xs font-semibold tabular-nums">{overall}%</span>
+                </div>
+              ) : !selectedItem ? (
                 <button 
-                  disabled={isUploadingGlobal || items.length === 0 || preparing > 0}
+                  disabled={items.length === 0 || preparing > 0}
                   onClick={handleUploadAttempt} 
                   className="shrink-0 whitespace-nowrap px-5 sm:px-6 py-2 text-sm font-semibold bg-foreground text-background rounded-lg hover:opacity-90 transition-opacity flex items-center gap-2 shadow-sm disabled:opacity-50"
                 >
-                  {isUploadingGlobal ? (
-                    <>
-                      <Loader2 size={16} className="animate-spin" /> Uploading...
-                    </>
-                  ) : (
-                    <>
-                      <Upload size={16} />
-                      {/* "Upload All" kept for screen readers and tests; the visible text counts the photos. */}
-                      <span className="sr-only">Upload All</span>
-                      <span aria-hidden>
-                        {items.some((i) => i.status === 'error') && items.every((i) => i.status !== 'pending')
-                          ? 'Try again'
-                          : `Upload ${waiting} photo${waiting === 1 ? '' : 's'}`}
-                      </span>
-                    </>
-                  )}
+                  <Upload size={16} />
+                  {/* "Upload All" kept for screen readers and tests; the visible text counts the photos. */}
+                  <span className="sr-only">Upload All</span>
+                  <span aria-hidden>
+                    {failedCount > 0 && items.every((i) => i.status !== 'pending')
+                      ? 'Try again'
+                      : `Upload ${waiting} photo${waiting === 1 ? '' : 's'}`}
+                  </span>
                 </button>
               ) : (
                 <button 
@@ -1140,12 +1244,6 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
         ref={fileInputRef}
         onChange={handleFileChange}
       />
-      <datalist id="upload-collections">
-        {collectionTitles.map((title) => (
-          <option key={title} value={title} />
-        ))}
-        <option value="Unsorted" />
-      </datalist>
       <PricingModal
         isOpen={isPricingModalOpen}
         onClose={() => setIsPricingModalOpen(false)}

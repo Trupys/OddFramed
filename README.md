@@ -35,10 +35,11 @@ Moving the project to a folder outside iCloud (e.g. `~/Projects`) avoids it enti
 
 | Page | What it shows |
 |---|---|
-| `/` | Map of every photo with coordinates. Nearby photos are clustered. |
+| `/` | Map of every photo with coordinates. Photos that would cover each other are grouped; on phones a button next to the satellite one takes the map back to where it started. |
 | `/collections` | One card per collection that has photos |
 | `/collections/[slug]` | Gallery with search, camera/lens filters and a full-screen viewer (details, download, and a small map of where the photo was taken when you hover its coordinates). `?photo=<id>` opens one photo |
 | `/settings` | Profile, appearance, map card and photo size, camera bag, uploads, plan, data download and account deletion |
+| `/about`, `/pricing` | Public pages for visitors and search engines: how it works, and the plans |
 | `/privacy`, `/terms` | Public pages, linked from the footer and the sign-in screen |
 
 - Sign-in uses every method switched on in Supabase Auth (Google and others, see below). Each user sees only their own photos, collections and limits. Protected pages send signed-out visitors to `/?next=<page>`, and `/auth/callback` returns them there after signing in.
@@ -116,5 +117,7 @@ Things that live outside the code. Do them in this order.
    - Authentication → Providers → Email: set the minimum password length to 8 and switch on leaked-password protection if your plan has it.
 
 **Free accounts per network**: set `SIGNUP_IP_SECRET` to a long random string. Only a keyed hash of each sign-up address is stored, and it is deleted after 90 days (the privacy page says so).
+
+**Search engines**: the public pages, sitemap and robots.txt come from `PUBLIC_PAGES` in `src/lib/site.ts`; each page sets its title, description and address with `pageMetadata()`, and the home page describes the site, its logo and the free plan as structured data (`homeData()`). To appear well in Google: verify `oddframed.com` in [Google Search Console](https://search.google.com/search-console) (a DNS record in Cloudflare), submit `https://www.oddframed.com/sitemap.xml`, and use URL Inspection → Request indexing on the home page so Google replaces its old description. Google alone decides whether to show sitelinks under the result; clear public pages linked from the home page are what it looks for, and they take a few weeks to appear.
 
 **Privacy and terms**: `/privacy` and `/terms` are plain-language starting points written from what the code really does. They are not legal advice: add your legal name or business details and a contact address, and have them checked before taking payments.

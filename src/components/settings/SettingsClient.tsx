@@ -38,6 +38,7 @@ import { applyFont, applyTheme } from "@/lib/use-theme";
 import { openPricingWindow } from "@/lib/ui-events";
 import { cn } from "@/lib/utils";
 import { SectionNav } from "@/components/settings/SectionNav";
+import { Switch } from "@/components/ui/Switch";
 import { PhotoCard } from "@/components/map/PhotoCard";
 import { PREVIEW_PHOTOS } from "@/components/auth/AppPreview";
 import { authErrorMessage, MIN_PASSWORD, PasswordInput, passwordProblem } from "@/components/auth/EmailPasswordForm";
@@ -613,24 +614,12 @@ export function SettingsClient({
                   from the file. Camera details and date stay.
                 </p>
               </div>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={settings.stripLocation}
-                aria-labelledby="strip-location-label"
-                onClick={() => void update({ stripLocation: !settings.stripLocation })}
-                className={cn(
-                  "relative shrink-0 mt-0.5 h-6 w-11 rounded-full border transition-colors",
-                  settings.stripLocation ? "bg-foreground border-foreground" : "bg-muted border-border",
-                )}
-              >
-                <span
-                  className={cn(
-                    "absolute top-0.5 left-0.5 h-4.5 w-4.5 rounded-full shadow-sm transition-transform",
-                    settings.stripLocation ? "translate-x-5 bg-background" : "translate-x-0 bg-card border border-border",
-                  )}
-                />
-              </button>
+              <Switch
+                checked={settings.stripLocation}
+                onChange={(stripLocation) => void update({ stripLocation })}
+                labelledBy="strip-location-label"
+                className="mt-0.5"
+              />
             </div>
           </Section>
 
