@@ -23,6 +23,7 @@ export function PhotoCarousel({
   onOpen,
   onClose,
   fields,
+  collectionTitle,
   below,
   shift,
 }: {
@@ -32,6 +33,7 @@ export function PhotoCarousel({
   onOpen: (photo: ImageData) => void;
   onClose: () => void;
   fields: readonly MapCardField[];
+  collectionTitle: (slug: string) => string | undefined;
   /** Opens below its group's number instead of above it. */
   below: boolean;
   /** Moved sideways (px) to stay inside the map. */
@@ -70,7 +72,7 @@ export function PhotoCarousel({
           onClick={() => onOpen(photo)}
           className="block rounded-xl text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground"
         >
-          <PhotoCard photo={cardPhoto(photo)} fields={fields} />
+          <PhotoCard photo={cardPhoto(photo, collectionTitle(photo.collectionSlug))} fields={fields} />
         </button>
         <span
           aria-live="polite"

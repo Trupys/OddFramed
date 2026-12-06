@@ -19,12 +19,21 @@ const ROOM = HEIGHT + 24;
 const ZOOM = 5;
 
 /**
- * The photo's coordinates. Pointing at them (or focusing them with the
+ * Where the photo was taken: its place name, or its coordinates when it has
+ * none (the editor always shows the coordinates). Pointing at it (or focusing them with the
  * keyboard, or tapping on a touch screen) opens a small map, like the one for
  * choosing a location, with only this photo on it. The map is made the first
  * time and then kept, so it opens instantly after that.
  */
-export function LocationPreview({ image, location }: { image: ImageData; location: { lat: number; lng: number } }) {
+export function LocationPreview({
+  image,
+  location,
+  place,
+}: {
+  image: ImageData;
+  location: { lat: number; lng: number };
+  place?: string | null;
+}) {
   const token = process.env.NEXT_PUBLIC_MAPBOX_TOKEN;
   const [open, setOpen] = useState(false);
   const [made, setMade] = useState(false);
@@ -66,7 +75,8 @@ export function LocationPreview({ image, location }: { image: ImageData; locatio
   }, [open]);
 
   const coordinates = `${location.lat.toFixed(4)}, ${location.lng.toFixed(4)}`;
-  if (!token) return <span className="tabular-nums">{coordinates}</span>;
+  const label = place?.trim() || coordinates;
+  if (!token) return <span className={place ? "break-words" : "tabular-nums"}>{label}</span>;
 
   return (
     <div
@@ -81,7 +91,7 @@ export function LocationPreview({ image, location }: { image: ImageData; locatio
       <button
         type="button"
         aria-expanded={open}
-        aria-label={`${coordinates}, show on a map`}
+        aria-label={`${label}, show on a map`}
         onPointerDown={(e) => {
           pointerType.current = e.pointerType;
         }}
@@ -91,9 +101,12 @@ export function LocationPreview({ image, location }: { image: ImageData; locatio
           else show();
         }}
         onFocus={(e) => e.currentTarget.matches(":focus-visible") && show()}
-        className="inline-flex items-center gap-1 text-[11px] font-semibold tabular-nums text-sky-700 dark:text-sky-300 underline decoration-dotted decoration-sky-700/40 dark:decoration-sky-300/40 underline-offset-4 cursor-help"
+        className={cn(
+          "inline-flex items-baseline gap-1 text-right font-medium text-foreground underline decoration-dotted decoration-foreground/40 underline-offset-4 cursor-help",
+          place ? "break-words [overflow-wrap:anywhere]" : "tabular-nums",
+        )}
       >
-        <MapPin size={11} aria-hidden /> {coordinates}
+        <MapPin size={11} className="shrink-0 self-center" aria-hidden /> {label}
       </button>
       {made && (
         // The padding bridges the gap to the coordinates, so the pointer can move onto the map.

@@ -65,7 +65,7 @@ export const PLANS: Plan[] = [
   },
 ];
 
-/** "500 MB and 50 photos" */
+/** "500 MB and 35 photos" */
 export const FREE_PLAN_LIMITS = `${formatBytes(STORAGE_LIMITS.free)} and ${PHOTO_LIMITS.free} photos`;
-/** "Free plan: 500 MB and 50 photos. No card needed." */
+/** "Free plan: 500 MB and 35 photos. No card needed." */
 export const FREE_PLAN_NOTE = `Free plan: ${FREE_PLAN_LIMITS}. No card needed.`;

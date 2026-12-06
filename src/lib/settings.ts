@@ -3,6 +3,7 @@ import { cache } from "react";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { createClient } from "@/lib/supabase/server";
 import { publicUrlFor } from "@/lib/r2";
+import { lensName } from "@/lib/lens-name";
 import {
   DEFAULT_SETTINGS,
   FONT_IDS,
@@ -59,7 +60,7 @@ export function toSettings(row: SettingsRow | null): UserSettings {
     theme: (THEMES as readonly string[]).includes(row.theme) ? (row.theme as Theme) : DEFAULT_SETTINGS.theme,
     font: (FONT_IDS as string[]).includes(row.font) ? (row.font as FontChoice) : DEFAULT_SETTINGS.font,
     cameras: uniqueGear(row.cameras ?? [], MAX_CAMERAS),
-    lenses: uniqueGear(row.lenses ?? [], MAX_LENSES),
+    lenses: uniqueGear((row.lenses ?? []).map((lens) => (typeof lens === "string" ? lensName(lens) : lens)), MAX_LENSES),
     defaultCollection: row.default_collection || null,
     stripLocation: row.strip_location ?? DEFAULT_SETTINGS.stripLocation,
     mapCard: cleanCardFields(row.map_card) ?? DEFAULT_SETTINGS.mapCard,
@@ -111,7 +112,7 @@ export async function saveSettings(supabase: SupabaseClient, userId: string, cha
  */
 export async function addGear(supabase: SupabaseClient, userId: string, gear: { camera?: unknown; lens?: unknown }) {
   const camera = cleanGearName(gear.camera);
-  const lens = cleanGearName(gear.lens);
+  const lens = cleanGearName(typeof gear.lens === "string" ? lensName(gear.lens) : gear.lens);
   if (!camera && !lens) return;
   try {
     const row = await getSettingsRow(supabase, userId);

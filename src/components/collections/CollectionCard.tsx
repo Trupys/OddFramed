@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Collection } from "@/types";
 import { cn } from "@/lib/utils";
-import { Pencil, Check, X, Loader2, Trash2 } from "lucide-react";
+import { Pencil, Check, X, Loader2, Trash2, Download } from "lucide-react";
 import { isDefaultCollection } from "@/lib/slug";
 import { validateCollectionTitle } from "@/lib/validations/collection";
 import { previewSrc } from "@/lib/images";
@@ -194,6 +194,18 @@ export function CollectionCard({ collection }: CollectionCardProps) {
             >
               <Pencil size={18} />
             </button>
+            {/* The original files as one .zip, made by the server while it downloads. */}
+            {photoCount > 0 && (
+              <a
+                href={`/api/collections/${encodeURIComponent(collection.slug)}/download`}
+                download
+                className="-ml-1 p-1.5 rounded-md text-muted-foreground/40 hover:text-foreground transition-all opacity-0 group-hover:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100 shrink-0 mt-0.5"
+                title="Download all photos (.zip)"
+                aria-label={`Download ${collection.title} as a .zip`}
+              >
+                <Download size={18} />
+              </a>
+            )}
             <button
               onClick={(e) => {
                 e.preventDefault();

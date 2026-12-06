@@ -42,8 +42,9 @@ const TAB_ICON = {
   system: "/icons/favicon.svg",
 } as const;
 
-// The home-screen icon comes from app/apple-icon.png; the link preview
-// picture from app/opengraph-image.jpg.
+// Listing the icons here replaces Next.js's app/apple-icon.png convention, so
+// the home-screen icon is listed too. The link preview picture comes from
+// app/opengraph-image.jpg.
 export async function generateMetadata(): Promise<Metadata> {
   const user = await getSessionUser();
   const theme = user ? (await getUserSettings(user.id)).theme : "system";
@@ -54,6 +55,7 @@ export async function generateMetadata(): Promise<Metadata> {
         { url: "/favicon.ico", sizes: "48x48" },
         { url: TAB_ICON[theme], type: "image/svg+xml" },
       ],
+      apple: [{ url: "/icons/apple-touch-icon.png", sizes: "180x180" }],
     },
   };
 }

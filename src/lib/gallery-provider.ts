@@ -5,6 +5,7 @@ import type { Collection, CollectionOption, ImageData } from "@/types";
 import { createClient } from "@/lib/supabase/server";
 import { DEFAULT_COLLECTION_SLUG, LEGACY_DEFAULT_SLUG, titleFromSlug } from "@/lib/slug";
 import { publicUrlFor } from "@/lib/r2";
+import { lensName } from "@/lib/lens-name";
 
 /** A row of the `photos` table, as far as the site uses it. */
 interface PhotoRow {
@@ -172,7 +173,7 @@ function toImage(row: PhotoRow): ImageData | null {
     fileSize: toNumber(row.file_size) ?? 0,
     metadata: {
       camera: text(row.camera),
-      lens: text(row.lens),
+      lens: lensName(text(row.lens)),
       aperture: formatAperture(row.aperture),
       shutterSpeed: formatShutterSpeed(row.shutter_speed),
       iso: text(row.iso).replace(/^iso\s*/i, ""),

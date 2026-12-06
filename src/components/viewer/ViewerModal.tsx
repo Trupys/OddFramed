@@ -582,8 +582,7 @@ export function ViewerModal({ image, isOpen, collections, gear, position, onClos
                       <div className="flex justify-between items-start gap-4 py-1 lg:py-1.5 border-b border-border/10">
                         <dt className="text-muted-foreground shrink-0">Location</dt>
                         <dd className="font-medium text-foreground text-right min-w-0">
-                          {image.place && <span className="block break-words">{image.place}</span>}
-                          <LocationPreview key={image.id} image={image} location={image.location} />
+                          <LocationPreview key={image.id} image={image} location={image.location} place={image.place} />
                         </dd>
                       </div>
                     )}

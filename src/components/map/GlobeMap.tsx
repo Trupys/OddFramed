@@ -120,6 +120,11 @@ export const GlobeMap = ({ images, collections, cardFields, pinSize }: GlobeMapP
   const [savedHidden, setHidden] = useHiddenCollections();
   // Only collections with photos on the map, and only when there's a choice to make.
   const showFilter = collections.length > 1;
+  // Collection names for the cards.
+  const collectionTitle = useMemo(() => {
+    const titles: Record<string, string> = Object.fromEntries(collections.map((c) => [c.slug, c.title]));
+    return (slug: string): string | undefined => titles[slug];
+  }, [collections]);
   // Without the menu (one collection left), nothing stays hidden.
   const hidden = useMemo(
     () => (showFilter ? savedHidden.filter((slug) => collections.some((c) => c.slug === slug)) : []),
@@ -194,7 +199,7 @@ export const GlobeMap = ({ images, collections, cardFields, pinSize }: GlobeMapP
     setStack(null);
   };
 
-  // Back to the view the map opened with (the phone's reset button), upright.
+  // Back to the view the map opened with (the reset button), upright.
   const resetView = () => {
     const map = mapRef.current?.getMap();
     if (!map) return;
@@ -284,6 +289,9 @@ export const GlobeMap = ({ images, collections, cardFields, pinSize }: GlobeMapP
         mapStyle={mapStyle(view, isDark)}
         mapboxAccessToken={process.env.NEXT_PUBLIC_MAPBOX_TOKEN}
         renderWorldCopies={false}
+        // North stays up with a mouse and keyboard; phones still turn it with two fingers.
+        dragRotate={false}
+        pitchWithRotate={false}
         maxBounds={globe ? undefined : [-180, -85, 180, 85]}
         style={{ width: '100%', height: '100%' }}
         projection={globe ? "globe" : "mercator"}
@@ -296,6 +304,7 @@ export const GlobeMap = ({ images, collections, cardFields, pinSize }: GlobeMapP
           if (map) applyMapLook(map, isDark);
         }}
         onLoad={(e) => {
+          e.target.keyboard.disableRotation();
           applyMapLook(e.target, isDark);
           fitToPhotos(e.target);
           setReady(true);
@@ -336,6 +345,7 @@ export const GlobeMap = ({ images, collections, cardFields, pinSize }: GlobeMapP
                       onOpen={openPhoto}
                       onClose={() => setStack(null)}
                       fields={cardFields}
+                      collectionTitle={collectionTitle}
                       below={stack.below}
                       shift={stack.shift}
                     />
@@ -409,7 +419,7 @@ export const GlobeMap = ({ images, collections, cardFields, pinSize }: GlobeMapP
                     )}
                     style={{ translate: `calc(-50% + ${card.shift}px) 0` }}
                   >
-                    <PhotoCard photo={cardPhoto(img)} fields={cardFields} />
+                    <PhotoCard photo={cardPhoto(img, collectionTitle(img.collectionSlug))} fields={cardFields} />
                   </span>
                 )}
               </button>
@@ -429,8 +439,8 @@ export const GlobeMap = ({ images, collections, cardFields, pinSize }: GlobeMapP
         />
       )}
       {isClient && <SatelliteButton view={view} onChange={setView} className="absolute top-3 right-3 z-10" />}
-      {/* Phones: zoomed far in, pinching back out takes a while. */}
-      {isClient && globe && <ResetViewButton onClick={resetView} className="absolute top-3 right-14 z-10" />}
+      {/* Zoomed far in, getting back out takes a while. */}
+      {isClient && <ResetViewButton onClick={resetView} className="absolute top-3 right-14 z-10" />}
     </div>
   );
 };

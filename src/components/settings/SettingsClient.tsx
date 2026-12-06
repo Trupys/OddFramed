@@ -39,7 +39,7 @@ import { openPricingWindow } from "@/lib/ui-events";
 import { cn } from "@/lib/utils";
 import { SectionNav } from "@/components/settings/SectionNav";
 import { Switch } from "@/components/ui/Switch";
-import { PhotoCard } from "@/components/map/PhotoCard";
+import { MapCardPreview } from "@/components/settings/MapCardPreview";
 import { PREVIEW_PHOTOS } from "@/components/auth/AppPreview";
 import { authErrorMessage, MIN_PASSWORD, PasswordInput, passwordProblem } from "@/components/auth/EmailPasswordForm";
 
@@ -499,7 +499,7 @@ export function SettingsClient({
           </Section>
 
           <Section id="map" title="Map" description="How big your photos appear on the map, and what their card shows when you point at one.">
-            <div className="grid gap-6 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-start">
+            <div className="grid gap-6">
               <div>
                 <span className={LABEL} id="map-card-label">Photo card shows</span>
                 <div role="group" aria-labelledby="map-card-label" className="flex flex-wrap gap-2">
@@ -554,10 +554,7 @@ export function SettingsClient({
                   })}
                 </div>
               </div>
-              <figure className="flex flex-col items-center gap-2">
-                <PhotoCard photo={PREVIEW_PHOTOS[0].card} fields={settings.mapCard} className="shadow-md" />
-                <figcaption className="text-[10px] text-muted-foreground">Preview</figcaption>
-              </figure>
+              <MapCardPreview fields={settings.mapCard} pinSize={settings.mapPinSize} />
             </div>
           </Section>
 

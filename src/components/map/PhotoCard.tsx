@@ -1,4 +1,4 @@
-import { Camera } from "lucide-react";
+import { Camera, Folder } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { previewSrc } from "@/lib/images";
 import type { MapCardField } from "@/lib/settings-shared";
@@ -12,6 +12,9 @@ export interface CardPhoto {
   place?: string;
   /** "27 Sep 2026" */
   date?: string;
+  /** The collection's name. */
+  collection?: string;
+  description?: string;
   /** ["ƒ/8", "1/1000s", "ISO 200"] */
   exposure: string[];
   /** "Sony α7 IV · 24–70mm" */
@@ -19,7 +22,7 @@ export interface CardPhoto {
 }
 
 /** A photo on the user's map, as its card shows it. For the browser only (the date is in the viewer's language). */
-export function cardPhoto(image: ImageData): CardPhoto {
+export function cardPhoto(image: ImageData, collection?: string): CardPhoto {
   const { aperture, shutterSpeed, iso, camera, lens } = image.metadata;
   const taken = image.takenAt && !Number.isNaN(Date.parse(image.takenAt)) ? new Date(image.takenAt) : null;
   return {
@@ -27,6 +30,8 @@ export function cardPhoto(image: ImageData): CardPhoto {
     title: image.title,
     place: image.place?.split(",").map((part) => part.trim()).filter(Boolean).join(" · "),
     date: taken?.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }),
+    collection,
+    description: image.description?.trim() || undefined,
     exposure: [aperture && `ƒ/${aperture}`, shutterSpeed && `${shutterSpeed}s`, iso && `ISO ${iso}`].filter((v): v is string => Boolean(v)),
     camera: [camera, lens].filter(Boolean).join(" · ") || undefined,
   };
@@ -46,7 +51,9 @@ export function PhotoCard({ photo, fields, small = false, className }: { photo: 
   const date = photo.date;
   const exposure = show("exposure") ? photo.exposure : [];
   const camera = show("camera") && photo.camera;
-  const details = title || place || date || exposure.length > 0 || camera;
+  const collection = show("collection") && photo.collection;
+  const description = show("description") && photo.description;
+  const details = title || place || date || collection || description || exposure.length > 0 || camera;
 
   return (
     <span className={cn("block w-44 sm:w-56 rounded-xl border border-border bg-card text-left text-foreground shadow-2xl overflow-hidden", className)}>
@@ -61,6 +68,11 @@ export function PhotoCard({ photo, fields, small = false, className }: { photo: 
               {date && <span className="block text-[11px] font-medium text-foreground/70 mt-0.5">{date}</span>}
             </span>
           )}
+          {description && (
+            <span className={cn("block text-[11px] leading-snug text-foreground/80 break-words [overflow-wrap:anywhere]", small ? "line-clamp-1" : "line-clamp-2")}>
+              {description}
+            </span>
+          )}
           {exposure.length > 0 && (
             <span className="flex flex-wrap gap-1 text-[10px] font-medium">
               {exposure.map((value) => (
@@ -71,6 +83,11 @@ export function PhotoCard({ photo, fields, small = false, className }: { photo: 
           {camera && (
             <span className="flex items-center gap-1 text-[10px] text-muted-foreground min-w-0">
               <Camera size={10} className="shrink-0" aria-hidden /> <span className="truncate">{camera}</span>
+            </span>
+          )}
+          {collection && (
+            <span className="flex items-center gap-1 text-[10px] text-muted-foreground min-w-0">
+              <Folder size={10} className="shrink-0" aria-hidden /> <span className="truncate">{collection}</span>
             </span>
           )}
         </span>

@@ -120,6 +120,18 @@ export async function presignDownload(key: string, fileName: string, expiresIn =
   return getSignedUrl(getR2Client(), command, { expiresIn });
 }
 
+/**
+ * Reads a stored file, as a response whose body streams it. Callers must
+ * check ownership with isOwnKey() first. Throws if it can't be read.
+ */
+export async function getObject(key: string): Promise<Response> {
+  const command = new GetObjectCommand({ Bucket: config().bucket, Key: key });
+  const url = await getSignedUrl(getR2Client(), command, { expiresIn: 300 });
+  const res = await fetch(url, { cache: "no-store" });
+  if (!res.ok || !res.body) throw new Error(`Storage answered ${res.status}`);
+  return res;
+}
+
 /** Every key under a prefix (the caller checks the prefix is the user's own). */
 export async function listKeys(prefix: string): Promise<string[]> {
   const keys: string[] = [];

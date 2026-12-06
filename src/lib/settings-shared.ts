@@ -14,10 +14,13 @@ export const FONT_IDS = FONTS.map((f) => f.id) as FontChoice[];
 
 /**
  * What the photo card on the map can show (Settings -> Map). The photo, the
- * place and the date taken always show.
+ * place and the date taken always show: where and when is what a photo on a
+ * map is about. By default the card adds only the title; the rest are extras.
  */
 export const MAP_CARD_FIELDS = [
   { id: "title", label: "Title" },
+  { id: "collection", label: "Collection" },
+  { id: "description", label: "Description" },
   { id: "exposure", label: "Aperture, shutter & ISO" },
   { id: "camera", label: "Camera & lens" },
 ] as const;
@@ -59,13 +62,13 @@ export interface UserSettings {
 export const DEFAULT_SETTINGS: UserSettings = {
   displayName: null,
   avatarUrl: null,
-  theme: "light",
+  theme: "system",
   font: "signature",
   cameras: [],
   lenses: [],
   defaultCollection: null,
   stripLocation: true,
-  mapCard: ["title", "exposure", "camera"],
+  mapCard: ["title"],
   mapPinSize: "medium",
 };
 

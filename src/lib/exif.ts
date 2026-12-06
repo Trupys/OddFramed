@@ -6,6 +6,7 @@
 // Panasonic RW2), then XMP text for anything still missing (some apps write
 // the location only there).
 
+import { lensName } from "@/lib/lens-name";
 import {
   cr3Tags,
   crwTags,
@@ -128,7 +129,7 @@ export async function readPhotoMetadata(file: File, bytes?: Uint8Array): Promise
       const model = typeof tags.Model === "string" ? tags.Model.trim() : "";
       const camera = model.toLowerCase().startsWith(make.toLowerCase()) ? model : `${make} ${model}`.trim();
       if (camera) result.camera = camera;
-      if (typeof tags.LensModel === "string" && tags.LensModel.trim()) result.lens = tags.LensModel.trim();
+      if (typeof tags.LensModel === "string" && tags.LensModel.trim()) result.lens = lensName(tags.LensModel.trim());
       if (isFiniteNumber(tags.FNumber) && tags.FNumber > 0) result.aperture = String(Math.round(tags.FNumber * 10) / 10);
       if (isFiniteNumber(tags.ExposureTime) && tags.ExposureTime > 0) result.shutterSpeed = formatExposure(tags.ExposureTime);
       const iso = Array.isArray(tags.ISO) ? tags.ISO[0] : tags.ISO;

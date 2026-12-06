@@ -20,6 +20,7 @@
     "@opennextjs/cloudflare": "^1.20.20",
     "@supabase/ssr": "^0.12.7",
     "@supabase/supabase-js": "^2.120.0",
+    "client-zip": "^2.6.0",
     "clsx": "^2.1.1",
     "date-fns": "^4.4.0",
     "exifr": "^7.1.3",

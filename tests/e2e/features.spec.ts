@@ -138,6 +138,12 @@ test.describe("signed out", () => {
     expect((await page.request.get("/robots.txt")).status()).toBe(200);
     expect(await (await page.request.get("/sitemap.xml")).text()).toContain("/privacy");
     expect((await page.request.get("/favicon.ico")).status()).toBe(200);
+    // Icons for search results, tabs and phone home screens, all in the page.
+    for (const icon of ["/favicon.ico", "/icons/favicon.svg", "/icons/apple-touch-icon.png"]) {
+      expect(html).toContain(`href="${icon}"`);
+      expect((await page.request.get(icon)).status()).toBe(200);
+    }
+    expect(html).toContain('rel="apple-touch-icon"');
   });
 
   type SentEmail = { type: string; email: string; redirect_to: string; token_hash: string };
@@ -351,7 +357,7 @@ test.describe("signed in", () => {
     await page.goto("/collections");
     await openProfileMenu(page);
     await expect(page.getByText("free plan", { exact: true })).toBeVisible();
-    await expect(page.getByText("11 / 50 photos")).toBeVisible();
+    await expect(page.getByText("11 / 35 photos")).toBeVisible();
     await expect(page.getByText("647.46 KB / 500 MB")).toBeVisible();
   });
 
@@ -395,7 +401,7 @@ test.describe("signed in", () => {
     // The page refreshed: new collection and updated counts are visible.
     await expect(page.getByRole("heading", { name: "Kelionė į Paryžių" })).toBeVisible();
     await openProfileMenu(page);
-    await expect(page.getByText("12 / 50 photos")).toBeVisible();
+    await expect(page.getByText("12 / 35 photos")).toBeVisible();
   });
 
   test("a photo without GPS keeps an empty location (no invented 20, 0)", async ({ page }) => {
@@ -728,7 +734,7 @@ test.describe("signed in", () => {
   test("the free plan's photo limit blocks uploads and offers an upgrade", async ({ page }) => {
     await seedRows(
       "photos",
-      Array.from({ length: 39 }, (_, i) => ({
+      Array.from({ length: 24 }, (_, i) => ({
         id: `fill-${i}`,
         user_id: OWNER.id,
         title: `Filler ${i}`,
@@ -742,15 +748,15 @@ test.describe("signed in", () => {
     );
     await page.goto("/collections");
     await openProfileMenu(page);
-    await expect(page.getByText("50 / 50 photos")).toBeVisible();
+    await expect(page.getByText("35 / 35 photos")).toBeVisible();
     await page.keyboard.press("Escape");
     await page.getByRole("button", { name: "Upload photos" }).click();
     await page.locator('input[type="file"]').setInputFiles(path.join(IMAGES, "exif-paris.jpg"));
     await page.getByRole("button", { name: /Upload All/ }).click();
 
-    await expect(page.getByText(/limit is 50 photos/)).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByText(/limit is 35 photos/)).toBeVisible({ timeout: 15_000 });
     await expect(page.getByRole("button", { name: "Upgrade" }).last()).toBeVisible();
-    expect(await ownerPhotos()).toHaveLength(50);
+    expect(await ownerPhotos()).toHaveLength(35);
     expect((await mockState()).objects).toHaveLength(0); // nothing was stored
   });
 
@@ -1220,7 +1226,7 @@ test.describe("privacy between users", () => {
     await expect(page.getByRole("button", { name: "New collection" })).toBeVisible();
     await expect(page.locator("h3")).toHaveCount(0);
     await openProfileMenu(page, OTHER_USER.full_name);
-    await expect(page.getByText("0 / 50 photos")).toBeVisible();
+    await expect(page.getByText("0 / 35 photos")).toBeVisible();
 
     await page.goto("/collections/lisbon");
     await expect(page.getByRole("heading", { name: "Not found" })).toBeVisible();
@@ -1235,6 +1241,7 @@ test.describe("privacy between users", () => {
     expect((await page.request.patch("/api/photos/p01", { data: { title: "hacked" } })).status()).toBe(404);
     expect((await page.request.delete("/api/photos/p01")).status()).toBe(404);
     expect((await page.request.patch("/api/collections/lisbon", { data: { newTitle: "Hacked" } })).status()).toBe(404);
+    expect((await page.request.get("/api/collections/lisbon/download")).status()).toBe(404);
     const state = await mockState();
     expect(state.photos.find((p) => p.id === "p01")).toMatchObject({ title: "Alfama Rooftops" });
     expect(state.collections.find((c) => c.slug === "lisbon")).toMatchObject({ title: "Lisbon" });
@@ -1481,6 +1488,34 @@ test.describe("photos, collections and your account", () => {
     await expect(page.getByRole("dialog").getByRole("heading", { name: "Ribeira" })).toBeVisible();
   });
 
+  test("a photo's location shows its place name, in the text colour; coordinates only without one; phone lenses get plain names", async ({ page }) => {
+    await seedRows("photos", [{
+      id: "p30", user_id: OWNER.id, title: "Tram 28", description: "", file_name: "land-landscape.jpg", r2_key: `photos/${OWNER.id}/p30_land-landscape.jpg`,
+      public_url: `${MOCK_SUPABASE}/images/land-landscape.jpg`, file_size: 42000, width: 600, height: 400, latitude: 38.7116, longitude: -9.1295,
+      place: "Alfama · Lisbon · Portugal", collection_slug: "lisbon", taken_at: "2026-01-12T10:00:00Z", created_at: "2026-02-02T10:00:00Z",
+      camera: "iPhone 17 Pro", lens: "iPhone 17 Pro back triple camera 16.891mm f/2.8",
+    }]);
+    await page.goto("/collections/lisbon?photo=p30");
+    const viewer = page.getByRole("dialog");
+    const place = viewer.getByRole("button", { name: "Alfama · Lisbon · Portugal, show on a map" });
+    await expect(place).toBeVisible();
+    await expect(viewer.getByText("38.7116, -9.1295")).toHaveCount(0);
+    // A phone's lens is named the way the phone names it.
+    await expect(viewer.getByText("iPhone 17 Pro Telephoto camera")).toBeVisible();
+    const look = await place.evaluate((el) => {
+      const style = getComputedStyle(el);
+      const text = getComputedStyle(el.closest("dd")!).color;
+      return { color: style.color, text, line: style.textDecorationColor };
+    });
+    expect(look.color).toBe(look.text); // not blue
+    await place.hover();
+    await expect(viewer.getByRole("group", { name: "Map of where Tram 28 was taken" })).toBeVisible();
+
+    // The editor still shows the coordinates.
+    await viewer.getByRole("button", { name: /Edit Parameters/ }).click();
+    await expect(viewer.getByLabel("Latitude")).toHaveValue("38.7116");
+  });
+
   test("download gives the original file under its own name, for the owner only", async ({ page, playwright, baseURL }) => {
     const res = await page.request.get("/api/photos/p01/download", { maxRedirects: 0 });
     expect(res.status()).toBe(302);
@@ -1491,6 +1526,41 @@ test.describe("photos, collections and your account", () => {
 
     const anonymous = await playwright.request.newContext({ baseURL });
     expect((await anonymous.get("/api/photos/p01/download", { maxRedirects: 0 })).status()).toBe(401);
+  });
+
+  test("a collection downloads as a .zip of its original files, for the owner only", async ({ page, playwright, baseURL }) => {
+    await putR2Object(`photos/${OWNER.id}/p01_arch-landscape.jpg`, "ALFAMA-ORIGINAL-BYTES");
+    await putR2Object(`photos/${OWNER.id}/p02_land-portrait.jpg`, "RIBEIRA-ORIGINAL-BYTES");
+    // (Tram 28's file is missing: it is left out, the rest still downloads.)
+
+    await page.goto("/collections");
+    await settle(page);
+    const button = page.getByRole("link", { name: "Download Lisbon as a .zip" });
+    await expect(button).toHaveAttribute("href", "/api/collections/lisbon/download");
+    // Between renaming and deleting.
+    const order = await page.locator('a[href="/collections/lisbon"]').first().locator("..").evaluate((el) =>
+      [...el.querySelectorAll("button, a[download]")].map((b) => b.getAttribute("aria-label")),
+    );
+    expect(order).toEqual(["Rename Lisbon", "Download Lisbon as a .zip", "Delete Lisbon"]);
+
+    const download = page.waitForEvent("download");
+    await button.click({ force: true }); // shown on hover
+    expect((await download).suggestedFilename()).toBe("Lisbon.zip");
+
+    const res = await page.request.get("/api/collections/lisbon/download");
+    expect(res.status()).toBe(200);
+    expect(res.headers()["content-type"]).toBe("application/zip");
+    const zip = await res.body();
+    expect(zip.subarray(0, 4).toString("latin1")).toBe("PK\x03\x04");
+    const text = zip.toString("latin1");
+    expect(text).toContain("Alfama Rooftops.jpg");
+    expect(text).toContain("ALFAMA-ORIGINAL-BYTES");
+    expect(text).toContain("RIBEIRA-ORIGINAL-BYTES");
+    expect(text).not.toContain("Tram 28");
+    expect(zip.subarray(-22, -18).toString("latin1")).toBe("PK\x05\x06"); // a complete zip
+
+    const anonymous = await playwright.request.newContext({ baseURL });
+    expect((await anonymous.get("/api/collections/lisbon/download")).status()).toBe(401);
   });
 
   test("search and camera filter inside a collection", async ({ page }) => {
@@ -1546,7 +1616,7 @@ test.describe("photos, collections and your account", () => {
     await page.goto("/");
     await expect(page.locator(".mapboxgl-marker").first()).toBeVisible();
     await expect(page.getByRole("button", { name: "Show all my photos" })).toHaveCount(0); // no extra map button
-    await expect(page.getByRole("button", { name: "Reset the map" })).toHaveCount(0); // phones only
+    await expect(page.getByRole("button", { name: "Reset the map" })).toBeVisible(); // on every screen
     // Only photos that would cover each other start as a bubble: Iceland's
     // three, and Tokyo with Kyoto. Sapporo, further north, shows on its own.
     const iceland = page.getByRole("button", { name: "3 photos here" });

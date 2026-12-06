@@ -1,6 +1,6 @@
 // Plan limits, about 10 MB per photo on every plan (a full-quality photo from
 // a phone or camera). The database enforces them too: keep them in sync with
-// supabase/migrations/20261206000000_plan_limits.sql.
+// supabase/migrations/20261209000000_free_plan_35_photos.sql.
 export const STORAGE_LIMITS: Record<string, number> = {
   free: 500 * 1024 * 1024, // 500 MB
   pro: 25 * 1024 * 1024 * 1024, // 25 GB
@@ -8,7 +8,7 @@ export const STORAGE_LIMITS: Record<string, number> = {
 };
 
 export const PHOTO_LIMITS: Record<string, number> = {
-  free: 50,
+  free: 35,
   pro: 2500,
   ultra: 15000,
 };
