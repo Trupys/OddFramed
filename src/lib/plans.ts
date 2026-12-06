@@ -1,4 +1,4 @@
-import { formatBytes, PHOTO_LIMITS, STORAGE_LIMITS } from "@/lib/constants";
+import { COLLECTION_LIMITS, formatBytes, PHOTO_LIMITS, STORAGE_LIMITS } from "@/lib/constants";
 
 export type Plan = {
   id: "free" | "pro" | "ultra";
@@ -26,7 +26,7 @@ export const PLANS: Plan[] = [
     features: [
       "Interactive Map & 3D Globe",
       "Automatic Location & Camera Data",
-      "Collections & Sorting",
+      `Up to ${COLLECTION_LIMITS.free} Collections`,
       `${formatBytes(STORAGE_LIMITS.free)} Cloud Storage`,
     ],
     popular: false,
@@ -43,6 +43,7 @@ export const PLANS: Plan[] = [
       "All Free Features Included",
       `${formatBytes(STORAGE_LIMITS.pro)} Cloud Storage`,
       `Up to ${PHOTO_LIMITS.pro.toLocaleString()} Full-Resolution Photos`,
+      `Up to ${COLLECTION_LIMITS.pro.toLocaleString()} Collections`,
       "Cancel Anytime",
     ],
     popular: true,
@@ -59,13 +60,14 @@ export const PLANS: Plan[] = [
       "All Pro Features Included",
       `${formatBytes(STORAGE_LIMITS.ultra)} Cloud Storage`,
       `Up to ${PHOTO_LIMITS.ultra.toLocaleString()} Full-Resolution Photos`,
+      `Up to ${COLLECTION_LIMITS.ultra.toLocaleString()} Collections`,
       "Cancel Anytime",
     ],
     popular: false,
   },
 ];
 
-/** "500 MB and 35 photos" */
-export const FREE_PLAN_LIMITS = `${formatBytes(STORAGE_LIMITS.free)} and ${PHOTO_LIMITS.free} photos`;
-/** "Free plan: 500 MB and 35 photos. No card needed." */
+/** "500 MB, 35 photos and 3 collections" */
+export const FREE_PLAN_LIMITS = `${formatBytes(STORAGE_LIMITS.free)}, ${PHOTO_LIMITS.free} photos and ${COLLECTION_LIMITS.free} collections`;
+/** "Free plan: 500 MB, 35 photos and 3 collections. No card needed." */
 export const FREE_PLAN_NOTE = `Free plan: ${FREE_PLAN_LIMITS}. No card needed.`;

@@ -46,6 +46,15 @@ export default function PrivacyPage() {
           ),
         },
         {
+          title: "Why we keep it",
+          body: (
+            <p>
+              Your account, photos and settings are used only to run OddFramed for you, which is what you sign up for.
+              The network code is used only to keep free accounts fair and the service safe from abuse.
+            </p>
+          ),
+        },
+        {
           title: "Who can see your photos",
           body: (
             <>
@@ -55,8 +64,9 @@ export default function PrivacyPage() {
                 that address to (for example by sharing a downloaded link) could open that one file.
               </p>
               <p>
-                Photos keep the details stored in the file, including where they were taken. To upload without the
-                location, switch on <strong>Remove location from photo files</strong> in Settings → Uploads.
+                Photo files keep the camera details and date stored in them. The location is removed from each file as it
+                is uploaded (your map still shows where the photo was taken), unless you switch off{" "}
+                <strong>Remove location from photo files</strong> in Settings → Uploads.
               </p>
             </>
           ),
@@ -64,22 +74,28 @@ export default function PrivacyPage() {
         {
           title: "Services that help run OddFramed",
           body: (
-            <ul>
-              <li>
-                <strong>Supabase</strong> stores accounts, photo details and settings, handles signing in, and sends the
-                emails that confirm your address or reset your password.
-              </li>
-              <li>
-                <strong>Cloudflare</strong> runs the website (with short-lived technical logs), and stores the photo files
-                and delivers them.
-              </li>
-              <li>
-                <strong>Mapbox</strong> draws the map, and turns a photo&apos;s coordinates into a place name when you upload
-                or edit it.
-              </li>
-              <li><strong>Stripe</strong> will handle payments once paid plans open. We never see card numbers.</li>
-              <li>Your sign-in provider (for example Google) confirms who you are.</li>
-            </ul>
+            <>
+              <ul>
+                <li>
+                  <strong>Supabase</strong> stores accounts, photo details and settings, handles signing in, and sends the
+                  emails that confirm your address or reset your password.
+                </li>
+                <li>
+                  <strong>Cloudflare</strong> runs the website (with short-lived technical logs), and stores the photo files
+                  and profile photos and delivers them.
+                </li>
+                <li>
+                  <strong>Mapbox</strong> draws the map, and turns a photo&apos;s coordinates into a place name when you upload
+                  or edit it.
+                </li>
+                <li><strong>Stripe</strong> will handle payments once paid plans open. We never see card numbers.</li>
+                <li>Your sign-in provider (for example Google) confirms who you are.</li>
+              </ul>
+              <p>
+                They handle your data only to run OddFramed for you. Some of them are based in the United States, so your
+                data may also be handled there.
+              </p>
+            </>
           ),
         },
         {
@@ -89,6 +105,15 @@ export default function PrivacyPage() {
               Only the ones the site needs: the sign-in cookies that keep you signed in, one that remembers this browser has
               signed in before (so the sign-in screen opens on &ldquo;Sign in&rdquo;), and a short-lived one that remembers
               which page to open after signing in. No advertising or tracking cookies.
+            </p>
+          ),
+        },
+        {
+          title: "Stored in your browser",
+          body: (
+            <p>
+              The map remembers, in this browser only, whether you last used the map or satellite view and which
+              collections you hid from it. This stays on your device and is never sent to OddFramed.
             </p>
           ),
         },
@@ -104,7 +129,15 @@ export default function PrivacyPage() {
               </p>
               <p>
                 You can also delete single photos or whole collections at any time, and correct any detail in the
-                photo editor.
+                photo editor. Your data is kept while your account exists; backup copies, where they exist, are
+                overwritten within 30 days.
+              </p>
+              <p>
+                You also have the right to ask what data OddFramed holds about you, to have it corrected or deleted, to
+                limit or object to how it is used, and to get a copy of it. If you think your data is mishandled, you can
+                complain to the State Data Protection Inspectorate of Lithuania (
+                <a href="https://vdai.lrv.lt" target="_blank" rel="noopener noreferrer">vdai.lrv.lt</a>) or to the data
+                protection authority where you live.
               </p>
             </>
           ),

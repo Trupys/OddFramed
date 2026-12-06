@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { errorMessage, getRequestUser, jsonError, readJson } from '@/lib/api';
 import { allowedMimeType, generatePresignedUploadUrl, newPendingKey, thumbKeyFor } from '@/lib/r2';
-import { checkQuota } from '@/lib/photos';
+import { checkCollectionRoom, checkQuota } from '@/lib/photos';
+import { hasAdminClient } from '@/lib/supabase/admin';
 import { MAX_FILE_BYTES, formatBytes } from '@/lib/constants';
 
 /**
@@ -12,6 +13,8 @@ export async function POST(req: NextRequest) {
   try {
     const { supabase, user } = await getRequestUser();
     if (!user) return jsonError(401, 'Unauthorized');
+    // Saving the photo needs the server's own database access: say so before any upload starts.
+    if (!hasAdminClient()) return jsonError(503, "Uploads aren't available right now: the server isn't fully set up. Please try again later.");
 
     const body = await readJson(req);
     const fileName = typeof body?.fileName === 'string' ? body.fileName : '';
@@ -32,6 +35,10 @@ export async function POST(req: NextRequest) {
 
     const quota = await checkQuota(supabase, user.id, fileSize);
     if (!quota.ok) return jsonError(quota.status, quota.error, quota.details ? { details: quota.details } : undefined);
+    if (typeof body?.collectionSlug === 'string') {
+      const room = await checkCollectionRoom(supabase, user.id, body.collectionSlug);
+      if (!room.ok) return jsonError(room.status, room.error, room.details ? { details: room.details } : undefined);
+    }
 
     const key = newPendingKey(user.id, fileName);
     const presigned = await generatePresignedUploadUrl(key, mimeType);

@@ -73,6 +73,35 @@ function reset() {
 }
 reset();
 
+const isServiceRole = (req) => req.headers.authorization === "Bearer test-service-role-key";
+
+// Collections per plan besides Unsorted (plan_collection_limit in the migrations).
+const COLLECTION_LIMITS = { free: 3, pro: 100, ultra: 500 };
+const UNSORTED = ["unsorted", "new-collection"];
+
+/** The collection-limit trigger: null when there's room, else the error PostgREST would send. */
+function collectionLimit(userId, slug) {
+  if (UNSORTED.includes(slug)) return null;
+  // Already there: not a new collection (the unique index answers instead).
+  if (db.collections.some((c) => c.user_id === userId && c.slug === slug)) return null;
+  const plan = db.users.find((u) => u.id === userId)?.plan ?? "free";
+  const count = db.collections.filter((c) => c.user_id === userId && !UNSORTED.includes(c.slug)).length;
+  if (count < (COLLECTION_LIMITS[plan] ?? COLLECTION_LIMITS.free)) return null;
+  return { code: "P0001", message: `Collection limit reached for the ${plan} plan. Upgrade to make more.`, details: null, hint: null };
+}
+
+/** The photo trigger: a collection name without a row gets one (through the limit). */
+function ensurePhotoCollection(photo) {
+  const slug = photo.collection_slug;
+  if (!slug || UNSORTED.includes(slug)) return null;
+  if (db.collections.some((c) => c.user_id === photo.user_id && c.slug === slug)) return null;
+  const refused = collectionLimit(photo.user_id, slug);
+  if (refused) return refused;
+  const title = slug.split("-").filter(Boolean).map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(" ");
+  db.collections.push({ id: randomUUID(), user_id: photo.user_id, title, slug, description: `Collection: ${title}`, created_at: new Date().toISOString() });
+  return null;
+}
+
 const UNIQUE = { collections: [["user_id", "slug"]], photos: [["r2_key"]], users: [["id"]], signup_ips: [["user_id"]], user_settings: [["user_id"]] };
 
 // ---------------------------------------------------------------- helpers
@@ -390,11 +419,20 @@ async function handleSupabase(req, res) {
     return respondRows(req, res, rows, { total });
   }
 
+  // Like supabase/migrations/20261211…: only the server (service role) adds
+  // or removes photo rows.
+  if (table === "photos" && (req.method === "POST" || req.method === "DELETE") && !isServiceRole(req)) {
+    return send(res, 403, { code: "42501", message: "permission denied for table photos", details: null, hint: null });
+  }
+
   if (req.method === "POST") {
     const body = JSON.parse((await readBody(req)).toString() || "null");
     const inserted = [];
     for (const input of Array.isArray(body) ? body : [body]) {
       const row = { id: randomUUID(), created_at: new Date().toISOString(), ...input };
+      // Like the database triggers: collection limits, and a row for every collection a photo names.
+      const refused = table === "collections" ? collectionLimit(row.user_id, row.slug) : table === "photos" ? ensurePhotoCollection(row) : null;
+      if (refused) return send(res, 400, refused);
       const clash = violatesUnique(table, row);
       if (clash && prefer.includes("resolution=ignore-duplicates")) continue;
       if (clash && prefer.includes("resolution=merge-duplicates")) {
@@ -419,6 +457,13 @@ async function handleSupabase(req, res) {
     for (const row of rows) {
       const clash = violatesUnique(table, { ...row, ...changes }, row);
       if (clash) return send(res, 409, { code: "23505", message: `duplicate key value violates unique constraint (${clash})`, details: null, hint: null });
+    }
+    if (table === "photos" && "collection_slug" in changes) {
+      for (const row of rows) {
+        if (row.collection_slug === changes.collection_slug) continue;
+        const refused = ensurePhotoCollection({ ...row, ...changes });
+        if (refused) return send(res, 400, refused);
+      }
     }
     rows.forEach((row) => Object.assign(row, changes));
     return returnRows ? respondRows(req, res, rows) : send(res, 204);

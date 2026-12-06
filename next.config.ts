@@ -1,8 +1,11 @@
 import type { NextConfig } from "next";
 
-// Basic protections for every response. (A full Content-Security-Policy needs
-// care with Mapbox, Supabase and R2, so it is left for a separate change.)
+// Basic protections for every response. The Content-Security-Policy only
+// blocks plugins, <base> tags pointing elsewhere and framing by other sites;
+// a full one (scripts, images, connections) needs care with Mapbox, Supabase
+// and R2, so it is left for a separate change.
 const securityHeaders = [
+  { key: "Content-Security-Policy", value: "object-src 'none'; base-uri 'self'; frame-ancestors 'none'" },
   { key: "X-Content-Type-Options", value: "nosniff" },
   { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
   { key: "X-Frame-Options", value: "DENY" },

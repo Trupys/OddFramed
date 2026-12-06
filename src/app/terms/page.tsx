@@ -13,7 +13,7 @@ export default function TermsPage() {
     <LegalPage
       title="Terms"
       path="/terms"
-      updated="3 December 2026"
+      updated="6 December 2026"
       intro={
         <p>
           These are the rules for using OddFramed, in plain words. By creating an account or signing in, you agree to
@@ -48,8 +48,12 @@ export default function TermsPage() {
           title: "Your account",
           body: (
             <ul>
+              <li>You must be at least 14 years old to create an account.</li>
               <li>Keep your sign-in safe; you are responsible for what happens in your account.</li>
-              <li>One free account per person. Free plan limits are shown in the profile menu.</li>
+              <li>
+                One free account per person. Each plan has limits on storage, photos and collections; the free
+                plan&apos;s are shown in the profile menu.
+              </li>
               <li>You can delete your account at any time in Settings → Plan &amp; account.</li>
             </ul>
           ),

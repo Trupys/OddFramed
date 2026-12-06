@@ -1,6 +1,7 @@
 # Headers for the site's own files on Cloudflare (pictures, fonts, scripts).
 # Pages get theirs from next.config.ts; keep the security headers in both the same.
 /*
+  Content-Security-Policy: object-src 'none'; base-uri 'self'; frame-ancestors 'none'
   X-Content-Type-Options: nosniff
   Referrer-Policy: strict-origin-when-cross-origin
   X-Frame-Options: DENY

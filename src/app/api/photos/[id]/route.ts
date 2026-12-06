@@ -1,10 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { errorMessage, getRequestUser, jsonError, readJson } from '@/lib/api';
 import { deleteR2Object, isOwnKey } from '@/lib/r2';
-import { withOptionalColumns } from '@/lib/photos';
+import { checkCollectionRoom, ensureCollection, friendlyLimit, isLimitError, withOptionalColumns } from '@/lib/photos';
+import { createAdminClient, hasAdminClient } from '@/lib/supabase/admin';
+import { validateCollectionTitle } from '@/lib/validations/collection';
 import { validatePhotoInput } from '@/lib/validations/photo';
 import { addGear } from '@/lib/settings';
-import { slugify } from '@/lib/slug';
+import { slugify, titleFromSlug } from '@/lib/slug';
 
 type Context = { params: Promise<{ id: string }> };
 
@@ -13,6 +15,8 @@ export async function DELETE(_req: NextRequest, context: Context) {
     const { id } = await context.params;
     const { supabase, user } = await getRequestUser();
     if (!user) return jsonError(401, 'Unauthorized');
+    // Photo rows are removed only by the server, together with their files.
+    if (!hasAdminClient()) return jsonError(503, "Deleting photos isn't available right now. Please try again later.");
 
     // Only the owner's own photo can be found here.
     const { data: photo, error: fetchError } = await supabase
@@ -25,8 +29,10 @@ export async function DELETE(_req: NextRequest, context: Context) {
     if (fetchError) return jsonError(500, 'Failed to load photo');
     if (!photo) return jsonError(404, 'Photo not found');
 
-    // Delete the record first: if that fails, the photo stays intact.
-    const { error: deleteError } = await supabase
+    // Delete the record first: if that fails, the photo stays intact. The
+    // server's own client skips Row Level Security, so the owner filter here
+    // is what keeps it to this user's photo.
+    const { error: deleteError } = await createAdminClient()
       .from('photos')
       .delete()
       .eq('id', id)
@@ -76,9 +82,18 @@ export async function PATCH(req: NextRequest, context: Context) {
       description,
     } = validation.data;
 
+    // Moving the photo to a new collection needs room for one on the plan.
+    // The collection is made first, so it keeps the typed name.
+    const newSlug = slugify(collectionSlug);
+    const room = await checkCollectionRoom(supabase, user.id, collectionSlug);
+    if (!room.ok) return jsonError(room.status, room.error);
+    const typed = validateCollectionTitle(collectionSlug);
+    const refused = await ensureCollection(supabase, user.id, typed.success && typed.data ? typed.data : titleFromSlug(newSlug), newSlug);
+    if (refused) return jsonError(refused.status, friendlyLimit(refused.error));
+
     const changes: Record<string, unknown> = {
       title,
-      collection_slug: slugify(collectionSlug),
+      collection_slug: newSlug,
       latitude: latitude ?? null,
       longitude: longitude ?? null,
       taken_at: takenAt || null,
@@ -99,6 +114,7 @@ export async function PATCH(req: NextRequest, context: Context) {
     );
 
     if (updateError) {
+      if (isLimitError(updateError)) return jsonError(403, friendlyLimit(updateError.message ?? ''));
       console.error('Failed to update photo metadata:', updateError);
       return jsonError(500, 'Failed to update photo parameters');
     }

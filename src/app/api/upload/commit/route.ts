@@ -11,7 +11,8 @@ import {
   thumbKeyFor,
   MAX_THUMB_BYTES,
 } from '@/lib/r2';
-import { checkQuota, describeInsertError, insertPhoto } from '@/lib/photos';
+import { checkCollectionRoom, checkQuota, describeInsertError, insertPhoto } from '@/lib/photos';
+import { createAdminClient, hasAdminClient } from '@/lib/supabase/admin';
 import { validatePhotoInput } from '@/lib/validations/photo';
 import { MAX_FILE_BYTES } from '@/lib/constants';
 import { addGear } from '@/lib/settings';
@@ -27,6 +28,8 @@ import { addGear } from '@/lib/settings';
 export async function POST(req: NextRequest) {
   const { supabase, user } = await getRequestUser();
   if (!user) return jsonError(401, 'Unauthorized');
+  // Photo rows are added only by the server (users can't add them directly).
+  if (!hasAdminClient()) return jsonError(503, "Uploads aren't available right now: the server isn't fully set up. Please try again later.");
 
   const body = await readJson(req);
   const pendingKey = body?.r2Key;
@@ -82,6 +85,8 @@ export async function POST(req: NextRequest) {
     // size the browser claimed).
     const quota = await checkQuota(supabase, user.id, stored.size);
     if (!quota.ok) return reject(quota.status, quota.error, quota.details ? { details: quota.details } : undefined);
+    const room = await checkCollectionRoom(supabase, user.id, validation.data.collectionSlug);
+    if (!room.ok) return reject(room.status, room.error, room.details ? { details: room.details } : undefined);
 
     // Move the checked file to its permanent place.
     await copyObject(pendingKey, finalKey);
@@ -100,7 +105,7 @@ export async function POST(req: NextRequest) {
       await deleteR2Object(pendingThumb);
     }
 
-    const { data: photo, error } = await insertPhoto(supabase, {
+    const { data: photo, error } = await insertPhoto(createAdminClient(), {
       userId: user.id,
       key: finalKey,
       publicUrl: publicUrlFor(finalKey),
@@ -120,7 +125,7 @@ export async function POST(req: NextRequest) {
         await deleteR2Object(finalKey);
         if (thumbKey) await deleteR2Object(thumbKey);
       }
-      return jsonError(described.status, described.error);
+      return jsonError(described.status, described.error, described.status === 403 ? { details: described.error } : undefined);
     }
 
     // New camera or lens? Add it to the user's camera bag.

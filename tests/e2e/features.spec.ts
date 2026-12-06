@@ -14,7 +14,9 @@ import {
   r2ObjectExists,
   resetMock,
   seedRows,
+  setPlan,
   settle,
+  testAccessToken,
 } from "../helpers";
 
 // Functional tests of the signed-in product: upload, limits, collections,
@@ -362,6 +364,7 @@ test.describe("signed in", () => {
   });
 
   test("upload reads GPS and camera data from the photo and saves it", async ({ page }) => {
+    await setPlan(OWNER.id, "pro"); // room for new collections (free has 3, and this account already has more)
     await page.goto("/collections");
     await page.getByRole("button", { name: "Upload photos" }).click();
     await page.locator('input[type="file"]').setInputFiles(path.join(IMAGES, "exif-paris.jpg"));
@@ -401,7 +404,7 @@ test.describe("signed in", () => {
     // The page refreshed: new collection and updated counts are visible.
     await expect(page.getByRole("heading", { name: "Kelionė į Paryžių" })).toBeVisible();
     await openProfileMenu(page);
-    await expect(page.getByText("12 / 35 photos")).toBeVisible();
+    await expect(page.getByText("12 / 2,500 photos")).toBeVisible(); // Pro (set above)
   });
 
   test("a photo without GPS keeps an empty location (no invented 20, 0)", async ({ page }) => {
@@ -426,6 +429,7 @@ test.describe("signed in", () => {
   });
 
   test("upload: one collection for every photo, a different one for a single photo, or each its own", async ({ page }) => {
+    await setPlan(OWNER.id, "pro"); // room for new collections (free has 3, and this account already has more)
     await page.goto("/collections");
     await page.getByRole("button", { name: "Upload photos" }).click();
     await page.locator('input[type="file"]').setInputFiles(["exif-paris.jpg", "arch-landscape.jpg"].map((file) => path.join(IMAGES, file)));
@@ -790,6 +794,9 @@ test.describe("signed in", () => {
   });
 
   test("rename a photo-only collection creates its row", async ({ page }) => {
+    // Collections named only on photos come from before migration 20261211 (which gives them rows).
+    // Their new row counts toward the plan's collections, so this over-the-limit free account needs Pro.
+    await setPlan(OWNER.id, "pro");
     await page.goto("/collections");
     await settle(page);
     const card = page.locator('a[href="/collections/travels"]').first().locator("..");
@@ -815,6 +822,7 @@ test.describe("signed in", () => {
   });
 
   test("create a collection, including non-English names", async ({ page }) => {
+    await setPlan(OWNER.id, "pro"); // room for new collections (free has 3, and this account already has more)
     await page.goto("/collections");
     await page.getByRole("button", { name: "New collection" }).click();
     await page.getByPlaceholder("e.g. Architecture 2026").fill("Vilnius Senamiestis");
@@ -826,6 +834,44 @@ test.describe("signed in", () => {
     await page.getByPlaceholder("e.g. Architecture 2026").fill("Lisbon");
     await page.getByRole("button", { name: "Save" }).click();
     await expect(page.getByText("A collection with this name already exists")).toBeVisible();
+  });
+
+  test("the free plan has room for 3 collections besides Unsorted; existing ones keep working", async ({ page }) => {
+    // This free account already has 5 (Empty, Iceland, Lisbon, Tokyo, Travels): it keeps them.
+    const limit = /Collection limit reached: the FREE plan has room for 3 collections besides Unsorted/;
+    await page.goto("/collections");
+    await page.getByRole("button", { name: "New collection" }).click();
+    await page.getByPlaceholder("e.g. Architecture 2026").fill("Vilnius");
+    await page.getByRole("button", { name: "Save" }).click();
+    await expect(page.getByText(limit)).toBeVisible();
+    expect((await mockState()).collections.find((c) => c.slug === "vilnius")).toBeUndefined();
+
+    // Moving a photo to a new collection is refused; to an existing one (or Unsorted) still works.
+    const move = (collectionSlug: string) => page.request.patch("/api/photos/p01", { data: { title: "Alfama Rooftops", collectionSlug } });
+    const refused = await move("Brand New");
+    expect(refused.status()).toBe(403);
+    expect((await refused.json()).error).toMatch(limit);
+    expect((await move("Tokyo")).status()).toBe(200);
+    expect((await move("Unsorted")).status()).toBe(200);
+
+    // An upload into a new collection is stopped before the file is sent, with Upgrade offered.
+    await page.goto("/collections");
+    await page.getByRole("button", { name: "Upload photos" }).click();
+    await page.locator('input[type="file"]').setInputFiles(path.join(IMAGES, "arch-landscape.jpg"));
+    const dialog = page.getByRole("dialog", { name: "Upload photos" });
+    await expect(dialog.locator('img[alt="Arch landscape"]')).toBeVisible({ timeout: 15_000 });
+    await page.locator("#upload-batch-collection").fill("Summer");
+    await page.getByRole("listbox", { name: "Collections" }).getByRole("option", { name: "New collection “Summer”" }).click();
+    await page.getByRole("button", { name: /Upload All/ }).click();
+    await page.getByRole("button", { name: "Proceed Anyway" }).click();
+    await expect(dialog.getByText(limit).first()).toBeVisible({ timeout: 15_000 });
+    await expect(dialog.getByRole("button", { name: "Upgrade" }).first()).toBeVisible();
+    expect((await mockState()).objects).toHaveLength(0); // nothing was uploaded
+
+    // On Pro there's room.
+    await setPlan(OWNER.id, "pro");
+    expect((await move("Brand New")).status()).toBe(200);
+    expect((await mockState()).collections.find((c) => c.slug === "brand-new")).toMatchObject({ title: "Brand New" });
   });
 
   test("sort collections", async ({ page }) => {
@@ -1295,6 +1341,43 @@ test.describe("upload API safety", () => {
     const res = await page.request.post("/api/upload/commit", { data: { r2Key: pending, title: "Bad" } });
     expect(res.status()).toBe(400);
     expect(await r2ObjectExists(pending)).toBe(false);
+  });
+
+  test("users can't add or remove photo rows themselves: only the server does, with the files", async ({ page }) => {
+    // Straight to the database with the user's own sign-in, skipping the site.
+    const asOwner = { Authorization: `Bearer ${testAccessToken(OWNER)}`, apikey: "test-anon-key", "Content-Type": "application/json" };
+    const del = await fetch(`${MOCK_SUPABASE}/rest/v1/photos?id=eq.p01`, { method: "DELETE", headers: asOwner });
+    expect(del.status).toBe(403);
+    const add = await fetch(`${MOCK_SUPABASE}/rest/v1/photos`, {
+      method: "POST",
+      headers: asOwner,
+      body: JSON.stringify({ user_id: OWNER.id, title: "x", file_name: "x.jpg", file_size: 1, r2_key: `photos/${OWNER.id}/x.jpg`, public_url: "x" }),
+    });
+    expect(add.status).toBe(403);
+    expect((await mockState()).photos.find((p) => p.id === "p01")).toBeTruthy();
+
+    // Through the site, the row and its file go together.
+    const key = `photos/${OWNER.id}/p01_arch-landscape.jpg`;
+    await putR2Object(key, "original");
+    expect((await page.request.delete("/api/photos/p01")).status()).toBe(200);
+    expect((await mockState()).photos.find((p) => p.id === "p01")).toBeUndefined();
+    expect(await r2ObjectExists(key)).toBe(false);
+  });
+
+  test("deleting a collection with its photos removes every file, even past 1000 photos", async ({ page }) => {
+    await setPlan(OWNER.id, "ultra");
+    const many = Array.from({ length: 1005 }, (_, i) => ({
+      id: `bulk-${i}`, user_id: OWNER.id, title: `Bulk ${i}`, file_name: "b.jpg", file_size: 10,
+      r2_key: `photos/${OWNER.id}/bulk-${i}.jpg`, public_url: "http://127.0.0.1:54329/images/arch-landscape.jpg",
+      collection_slug: "bulk", created_at: "2026-01-01T00:00:00Z",
+    }));
+    await seedRows("photos", many);
+    for (const i of [0, 999, 1000, 1004]) await putR2Object(`photos/${OWNER.id}/bulk-${i}.jpg`, "x");
+    const res = await page.request.delete("/api/collections/bulk", { data: { photos: "delete" } });
+    expect(res.status()).toBe(200);
+    expect((await res.json()).deletedPhotos).toBe(1005);
+    for (const i of [0, 999, 1000, 1004]) expect(await r2ObjectExists(`photos/${OWNER.id}/bulk-${i}.jpg`)).toBe(false);
+    expect((await mockState()).photos.filter((p) => String(p.id).startsWith("bulk-"))).toHaveLength(0);
   });
 
   test("commit without an uploaded file is refused", async ({ page }) => {

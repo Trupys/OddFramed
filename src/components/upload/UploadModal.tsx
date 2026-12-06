@@ -395,6 +395,8 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
           fileSize: item.file.size,
           contentType: item.file.type || 'image/jpeg',
           thumb: Boolean(item.thumb),
+          // So a full plan is told before the file is sent (checked again when it's saved).
+          collectionSlug: collectionFor(item),
         }),
       })
         .then(async (res) => {

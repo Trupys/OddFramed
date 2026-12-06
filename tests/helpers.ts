@@ -25,6 +25,15 @@ export async function seedRows(table: "photos" | "collections" | "users", rows: 
   await fetch(`${MOCK_SUPABASE}/__seed`, { method: "POST", body: JSON.stringify({ table, rows }) });
 }
 
+/** Changes a user's plan in the mock database (as the Stripe webhook would). */
+export async function setPlan(userId: string, plan: "free" | "pro" | "ultra") {
+  await fetch(`${MOCK_SUPABASE}/rest/v1/users?id=eq.${userId}`, {
+    method: "PATCH",
+    headers: { Authorization: "Bearer test-service-role-key", "Content-Type": "application/json" },
+    body: JSON.stringify({ plan }),
+  });
+}
+
 /** Put a file straight into the mock R2 bucket. */
 export async function putR2Object(key: string, body: string, contentType = "image/jpeg") {
   await fetch(`${MOCK_R2}/photo-storage/${key}`, { method: "PUT", body, headers: { "content-type": contentType } });

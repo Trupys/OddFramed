@@ -3,6 +3,10 @@ import { errorMessage, getRequestUser, jsonError, readJson } from '@/lib/api';
 import { validateCollectionTitle } from '@/lib/validations/collection';
 import { DEFAULT_COLLECTION_SLUG, isDefaultCollection, slugify } from '@/lib/slug';
 import { deleteKeys, isOwnKey } from '@/lib/r2';
+import { friendlyLimit, isLimitError } from '@/lib/photos';
+import { createAdminClient, hasAdminClient } from '@/lib/supabase/admin';
+
+const PAGE_SIZE = 1000;
 
 /**
  * Renames one of the user's collections: updates its row in `collections`
@@ -58,6 +62,7 @@ export async function PATCH(req: NextRequest, context: { params: Promise<{ slug:
           .insert({ user_id: user.id, title: newTitle, slug: newSlug, description: `Collection: ${newTitle}` });
 
     if (rowResult.error) {
+      if (isLimitError(rowResult.error)) return jsonError(403, friendlyLimit(rowResult.error.message ?? ''));
       console.error('Failed to rename collection row:', rowResult.error);
       return jsonError(500, 'Failed to update collection name');
     }
@@ -108,12 +113,27 @@ export async function DELETE(req: NextRequest, context: { params: Promise<{ slug
 
     const body = await readJson(req);
     const mode = body?.photos === 'delete' ? 'delete' : 'keep';
+    // Photo rows are removed only by the server, together with their files.
+    if (mode === 'delete' && !hasAdminClient()) {
+      return jsonError(503, "Deleting photos isn't available right now. Please try again later.");
+    }
 
-    const [{ data: row }, { data: photos, error: photosError }] = await Promise.all([
-      supabase.from('collections').select('id').eq('user_id', user.id).eq('slug', slug).maybeSingle(),
-      supabase.from('photos').select('*').eq('user_id', user.id).eq('collection_slug', slug),
-    ]);
-    if (photosError) return jsonError(500, 'Failed to load the collection');
+    const { data: row } = await supabase.from('collections').select('id').eq('user_id', user.id).eq('slug', slug).maybeSingle();
+    // Every photo, page by page (the database returns at most 1000 rows at a
+    // time): each file must be found, or it would outlive its row.
+    const photos: { id: string; r2_key: string | null; thumb_key?: string | null }[] = [];
+    for (;;) {
+      const { data, error: photosError } = await supabase
+        .from('photos')
+        .select('*')
+        .eq('user_id', user.id)
+        .eq('collection_slug', slug)
+        .order('id', { ascending: true })
+        .range(photos.length, photos.length + PAGE_SIZE - 1);
+      if (photosError) return jsonError(500, 'Failed to load the collection');
+      photos.push(...(data ?? []));
+      if (!data || data.length < PAGE_SIZE) break;
+    }
     if (!row && !photos?.length) return jsonError(404, 'Collection not found');
 
     if (photos?.length) {
@@ -127,7 +147,9 @@ export async function DELETE(req: NextRequest, context: { params: Promise<{ slug
           if (error) return jsonError(500, 'Failed to move the photos to Unsorted');
         }
       } else {
-        const { error } = await supabase.from('photos').delete().eq('user_id', user.id).eq('collection_slug', slug);
+        // The server's own client skips Row Level Security: the owner filter
+        // here keeps it to this user's photos.
+        const { error } = await createAdminClient().from('photos').delete().eq('user_id', user.id).eq('collection_slug', slug);
         if (error) return jsonError(500, 'Failed to delete the photos');
         const keys = photos
           .flatMap((p) => [p.r2_key, p.thumb_key])

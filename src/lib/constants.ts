@@ -13,6 +13,19 @@ export const PHOTO_LIMITS: Record<string, number> = {
   ultra: 15000,
 };
 
+/**
+ * Collections per plan, besides Unsorted (always there). The database
+ * enforces them too (plan_collection_limit in
+ * supabase/migrations/20261211000000_server_only_photo_rows_and_collection_limits.sql).
+ * Accounts already above the limit keep their collections; they just can't
+ * make new ones.
+ */
+export const COLLECTION_LIMITS: Record<string, number> = {
+  free: 3,
+  pro: 100,
+  ultra: 500,
+};
+
 /** Largest single file accepted, on any plan. */
 export const MAX_FILE_BYTES = 50 * 1024 * 1024;
 /** Largest photo the backup upload route (through the site's own server) takes. Set when the site ran on Vercel (~4.5 MB request limit); Cloudflare allows more. */
@@ -34,6 +47,11 @@ export const ALLOWED_IMAGE_TYPES: Record<string, string[]> = {
 export function getStorageLimit(plan: string = 'free'): number {
   const normalizedPlan = (plan || 'free').toLowerCase();
   return STORAGE_LIMITS[normalizedPlan] || STORAGE_LIMITS.free;
+}
+
+export function getCollectionLimit(plan: string = 'free'): number {
+  const normalizedPlan = (plan || 'free').toLowerCase();
+  return COLLECTION_LIMITS[normalizedPlan] || COLLECTION_LIMITS.free;
 }
 
 export function getPhotoLimit(plan: string = 'free'): number {

@@ -7,7 +7,7 @@ import { getSessionUser } from "@/lib/supabase/server";
 
 export const metadata = pageMetadata({
   title: "Plans",
-  description: `OddFramed plans. ${FREE_PLAN_NOTE} Pro and Ultra give you more storage and photos.`,
+  description: `OddFramed plans. ${FREE_PLAN_NOTE} Pro and Ultra give you more storage, photos and collections.`,
   path: "/pricing",
 });
 
@@ -39,8 +39,8 @@ export default async function PricingPage() {
       label="Plans"
       intro={
         <p>
-          Start free, no card needed. When you need more room for your photos, Pro and Ultra give you more storage and
-          more photos.{" "}
+          Start free, no card needed. When you need more room for your photos, Pro and Ultra give you more storage, more
+          photos and more collections.{" "}
           {user ? (
             <>
               You can change your plan in <Link href="/settings#account" className="underline underline-offset-2">Settings</Link>.
@@ -56,7 +56,7 @@ export default async function PricingPage() {
           title: "Good to know",
           body: (
             <ul>
-              <li>Every plan has the same features: only the storage and the number of photos differ.</li>
+              <li>Every plan has the same features: only the storage and the number of photos and collections differ.</li>
               <li>Paid plans are monthly and can be cancelled at any time.</li>
               <li>
                 At your plan&apos;s limit, everything stays on your map; new uploads wait until you make room or change

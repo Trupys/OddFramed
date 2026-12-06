@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { errorMessage, getRequestUser, jsonError } from '@/lib/api';
 import { allowedMimeType, deleteR2Object, newObjectKey, publicUrlFor, putObject, thumbKeyFor, MAX_THUMB_BYTES } from '@/lib/r2';
 import { sniffPhoto } from '@/lib/photo-format';
-import { checkQuota, describeInsertError, insertPhoto } from '@/lib/photos';
+import { checkCollectionRoom, checkQuota, describeInsertError, insertPhoto } from '@/lib/photos';
+import { createAdminClient, hasAdminClient } from '@/lib/supabase/admin';
 import { validatePhotoInput } from '@/lib/validations/photo';
 import { MAX_FILE_BYTES, formatBytes } from '@/lib/constants';
 import { addGear } from '@/lib/settings';
@@ -16,6 +17,8 @@ import { addGear } from '@/lib/settings';
 export async function POST(req: NextRequest) {
   const { supabase, user } = await getRequestUser();
   if (!user) return jsonError(401, 'Unauthorized');
+  // Photo rows are added only by the server (users can't add them directly).
+  if (!hasAdminClient()) return jsonError(503, "Uploads aren't available right now: the server isn't fully set up. Please try again later.");
 
   let uploadedKey: string | null = null;
   try {
@@ -56,6 +59,8 @@ export async function POST(req: NextRequest) {
 
     const quota = await checkQuota(supabase, user.id, file.size);
     if (!quota.ok) return jsonError(quota.status, quota.details || quota.error);
+    const room = await checkCollectionRoom(supabase, user.id, validation.data.collectionSlug);
+    if (!room.ok) return jsonError(room.status, room.error);
 
     const key = newObjectKey(user.id, file.name);
     await putObject(key, new Uint8Array(await file.arrayBuffer()), mimeType);
@@ -72,7 +77,7 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    const { data: photo, error } = await insertPhoto(supabase, {
+    const { data: photo, error } = await insertPhoto(createAdminClient(), {
       userId: user.id,
       key,
       publicUrl: publicUrlFor(key),
