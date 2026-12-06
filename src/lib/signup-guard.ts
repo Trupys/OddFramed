@@ -25,13 +25,19 @@ const RETENTION_DAYS = 90;
 // days of creating them (time enough to open a confirmation email).
 const NEW_ACCOUNT_MS = 3 * 86_400_000;
 
+/** True on Cloudflare Workers, where the site is hosted. */
+const onCloudflare = typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers";
+
 /**
- * The visitor's address as reported by Vercel (or a local proxy in tests).
- * Requires the site's DNS record to be "DNS only" in Cloudflare: behind the
- * Cloudflare proxy every visitor would share a few Cloudflare addresses.
+ * The visitor's address. On Cloudflare it comes from CF-Connecting-IP, which
+ * Cloudflare itself sets (a visitor can't fake it); the X-Forwarded-For chain
+ * there starts with whatever the visitor sent. Elsewhere (Node, the tests) it
+ * comes from the proxy in front, as X-Real-IP or X-Forwarded-For.
  */
 export function clientIp(headers: Headers): string | null {
-  const ip = headers.get("x-real-ip") || headers.get("x-forwarded-for")?.split(",")[0];
+  const ip = onCloudflare
+    ? headers.get("cf-connecting-ip")
+    : headers.get("x-real-ip") || headers.get("x-forwarded-for")?.split(",")[0];
   return ip?.trim() || null;
 }
 

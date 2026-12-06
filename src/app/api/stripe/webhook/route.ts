@@ -24,7 +24,7 @@ export async function POST(req: NextRequest) {
 
   let event: Stripe.Event;
   try {
-    event = verifyWebhook(body, signature, webhookSecret);
+    event = await verifyWebhook(body, signature, webhookSecret);
   } catch (err) {
     console.error('Stripe webhook signature verification failed:', err);
     return NextResponse.json({ error: 'Invalid signature' }, { status: 400 });

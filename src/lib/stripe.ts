@@ -51,10 +51,16 @@ export function managedPaymentsEnabled(): boolean {
 
 let stripe: Stripe | null = null;
 
+// Stripe talks over fetch and checks signatures with Web Crypto: the site runs
+// on Cloudflare Workers, which have neither Node's https module nor its
+// synchronous crypto (both also work on Node).
+const httpClient = Stripe.createFetchHttpClient();
+const cryptoProvider = Stripe.createSubtleCryptoProvider();
+
 export function getStripe(): Stripe {
   const key = env("STRIPE_SECRET_KEY");
   if (!key) throw new Error("Payments are not configured (STRIPE_SECRET_KEY).");
-  stripe ??= new Stripe(key, { typescript: true });
+  stripe ??= new Stripe(key, { typescript: true, httpClient });
   return stripe;
 }
 
@@ -62,7 +68,7 @@ export function getStripe(): Stripe {
  * Verifies a webhook's signature and parses it. Needs only the webhook
  * secret (no API call is made), so it works even before the API key is set.
  */
-export function verifyWebhook(body: string, signature: string, secret: string): Stripe.Event {
-  const verifier = new Stripe(env("STRIPE_SECRET_KEY") || "sk_webhook_verification_only", { typescript: true });
-  return verifier.webhooks.constructEvent(body, signature, secret);
+export async function verifyWebhook(body: string, signature: string, secret: string): Promise<Stripe.Event> {
+  const verifier = new Stripe(env("STRIPE_SECRET_KEY") || "sk_webhook_verification_only", { typescript: true, httpClient });
+  return verifier.webhooks.constructEventAsync(body, signature, secret, undefined, cryptoProvider);
 }

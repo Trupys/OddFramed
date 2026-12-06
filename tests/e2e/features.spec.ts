@@ -1348,7 +1348,9 @@ test.describe("free accounts per network", () => {
   async function signUp(playwright: { request: { newContext: (o: object) => Promise<APIRequestContext> } }, baseURL: string, n: number, ip: string) {
     const ctx = await playwright.request.newContext({
       baseURL,
-      extraHTTPHeaders: { "x-real-ip": ip },
+      // The address as the host in front reports it: X-Real-IP on Node,
+      // CF-Connecting-IP on Cloudflare (which sets it itself in production).
+      extraHTTPHeaders: { "x-real-ip": ip, "cf-connecting-ip": ip },
       storageState: { cookies: [{ ...verifierCookie(baseURL), domain: "127.0.0.1", path: "/", expires: -1, httpOnly: false, secure: false, sameSite: "Lax" as const }], origins: [] },
     });
     const res = await ctx.get(`/auth/callback?code=newuser-${n}`, { maxRedirects: 0 });
@@ -1726,5 +1728,38 @@ test.describe("photos, collections and your account", () => {
     expect(state.photos.filter((p) => p.user_id === OWNER.id)).toHaveLength(0);
     expect(state.objects.filter((k) => k.includes(OWNER.id))).toHaveLength(0);
     expect(state.objects).toContain(`photo-storage/photos/${OTHER_USER.id}/theirs.jpg`); // nobody else's files
+  });
+});
+
+test.describe("sessions", () => {
+  // Sign-ins last an hour; proxy.ts renews them on the way in and hands the
+  // browser the new one (pages can't set cookies themselves).
+  test("an expired sign-in is renewed on the next page, and the browser gets the new one", async ({ context, baseURL }) => {
+    const b64 = (value: object) => Buffer.from(JSON.stringify(value)).toString("base64url");
+    const past = Math.floor(Date.now() / 1000) - 60;
+    const expired = {
+      access_token: `${b64({ alg: "HS256", typ: "JWT" })}.${b64({ sub: OWNER.id, role: "authenticated", aud: "authenticated", exp: past, email: OWNER.email })}.test`,
+      token_type: "bearer",
+      expires_in: 3600,
+      expires_at: past,
+      refresh_token: `refresh-${OWNER.id}`,
+      user: { id: OWNER.id, aud: "authenticated", role: "authenticated", email: OWNER.email, app_metadata: { provider: "google" }, user_metadata: { full_name: OWNER.full_name } },
+    };
+    const name = "sb-127-auth-token";
+    await context.addCookies([{ name, value: "base64-" + b64(expired), url: baseURL! }]);
+
+    // No browser scripts run here: only the server can have renewed it.
+    const response = await context.request.get("/collections", { maxRedirects: 0 });
+    expect(response.status()).toBe(200);
+    expect(await response.text()).toContain(OWNER.full_name);
+    const { refreshes } = (await mockState()) as unknown as { refreshes: string[] };
+    expect(refreshes).toContain(`refresh-${OWNER.id}`);
+
+    const setCookie = response.headersArray().filter((h) => h.name.toLowerCase() === "set-cookie").map((h) => h.value);
+    const renewed = setCookie.find((value) => value.startsWith(`${name}=`));
+    expect(renewed, "the renewed session is sent to the browser").toBeTruthy();
+    const value = decodeURIComponent(renewed!.slice(name.length + 1).split(";")[0]);
+    const session = JSON.parse(Buffer.from(value.replace(/^base64-/, ""), "base64url").toString());
+    expect(session.expires_at).toBeGreaterThan(Date.now() / 1000);
   });
 });

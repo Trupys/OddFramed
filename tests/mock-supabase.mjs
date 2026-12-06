@@ -31,8 +31,11 @@ let db;
 let objects; // R2: "bucket/key" -> { body, contentType }
 let logins;
 let emails;
+/** Refresh tokens used to renew a session, oldest first. */
+let refreshes;
 
 function reset() {
+  refreshes = [];
   const photos = fixtures.photos.map(({ image, ...row }) => ({
     ...row,
     user_id: OWNER_ID,
@@ -247,7 +250,7 @@ async function handleSupabase(req, res) {
 
   if (p === "/health") return send(res, 200, { ok: true });
   if (p === "/__reset" && req.method === "POST") { reset(); return send(res, 200, { ok: true }); }
-  if (p === "/__state") return send(res, 200, { ...db, objects: [...objects.keys()], emails });
+  if (p === "/__state") return send(res, 200, { ...db, objects: [...objects.keys()], emails, refreshes });
   if (p === "/__seed" && req.method === "POST") {
     const { table, rows } = JSON.parse((await readBody(req)).toString() || "{}");
     db[table].push(...rows);
@@ -330,6 +333,15 @@ async function handleSupabase(req, res) {
     if (!user) return send(res, 403, { code: 403, error_code: "otp_expired", msg: "Email link is invalid or has expired" });
     const login = logins.get(user.email);
     if (login) login.confirmed = true;
+    return send(res, 200, session(user));
+  }
+
+  // An expired session renewed with its refresh token ("refresh-<user id>").
+  if (p === "/auth/v1/token" && url.searchParams.get("grant_type") === "refresh_token") {
+    const { refresh_token } = JSON.parse((await readBody(req)).toString() || "{}");
+    const user = db.users.find((u) => refresh_token === `refresh-${u.id}`);
+    if (!user) return send(res, 400, { code: 400, error_code: "refresh_token_not_found", msg: "Invalid Refresh Token: Refresh Token Not Found" });
+    refreshes.push(refresh_token);
     return send(res, 200, session(user));
   }
 

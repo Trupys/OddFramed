@@ -26,7 +26,9 @@ jobs:
 
       # The build pre-renders every page, so it needs data. It uses the fixture
       # data in tests/fixtures via a mock Supabase, never the real database.
-      - name: Build against fixture data
+      # Builds the site the way Cloudflare does (Next.js build + the Workers
+      # adapter), then checks it would upload, without deploying anything.
+      - name: Build for Cloudflare against fixture data
         env:
           NEXT_PUBLIC_SUPABASE_URL: http://127.0.0.1:54329
           NEXT_PUBLIC_SUPABASE_ANON_KEY: ci-anon-key
@@ -35,7 +37,9 @@ jobs:
         run: |
           node tests/mock-supabase.mjs &
           for i in $(seq 1 20); do curl -sf http://127.0.0.1:54329/health && break; sleep 0.5; done
-          npm run build
+          node scripts/no-local-secrets.mjs
+          npx opennextjs-cloudflare build
+          npx wrangler deploy --dry-run --outdir "$RUNNER_TEMP/worker"
 
       # Visual (screenshot) tests run locally with `npm run test:visual`: their
       # approved screenshots are rendered on macOS and would differ on Linux.

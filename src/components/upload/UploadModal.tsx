@@ -294,8 +294,8 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
   };
 
   // Backup route through our server, for when the browser can't reach photo
-  // storage directly. Vercel caps request bodies at ~4.5 MB, so it only takes
-  // photos up to SERVER_UPLOAD_LIMIT.
+  // storage directly. It only takes photos up to SERVER_UPLOAD_LIMIT, which
+  // keeps each request small.
   const uploadViaServer = (item: UploadItem): Promise<boolean> => {
     return new Promise((resolve) => {
       const coords = item.coordinates;

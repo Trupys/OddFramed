@@ -16,6 +16,9 @@ const eslintConfig = defineConfig([
     ".next-test/**",
     "playwright-report/**",
     "test-results/**",
+    // Cloudflare build output and local Wrangler state
+    ".open-next/**",
+    ".wrangler/**",
   ]),
 ]);
 

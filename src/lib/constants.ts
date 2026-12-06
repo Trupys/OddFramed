@@ -15,7 +15,7 @@ export const PHOTO_LIMITS: Record<string, number> = {
 
 /** Largest single file accepted, on any plan. */
 export const MAX_FILE_BYTES = 50 * 1024 * 1024;
-/** Largest photo the backup upload route (through Vercel, ~4.5 MB body limit) can take. */
+/** Largest photo the backup upload route (through the site's own server) takes. Set when the site ran on Vercel (~4.5 MB request limit); Cloudflare allows more. */
 export const SERVER_UPLOAD_LIMIT = 4 * 1024 * 1024;
 
 /**

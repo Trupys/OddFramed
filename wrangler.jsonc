@@ -1,0 +1,31 @@
+// Cloudflare Workers settings for the site (built with @opennextjs/cloudflare).
+// Secrets and server settings are set in the Cloudflare dashboard (Workers &
+// Pages → oddframed → Settings → Variables and Secrets), never here: this file
+// is public. See README → "Hosting on Cloudflare".
+{
+	"$schema": "node_modules/wrangler/config-schema.json",
+	"name": "oddframed",
+	// The built site; don't change these two.
+	"main": ".open-next/worker.js",
+	"assets": {
+		"directory": ".open-next/assets",
+		"binding": "ASSETS"
+	},
+	"compatibility_date": "2026-12-01",
+	"compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+	"services": [
+		{
+			// The site calling itself (used by the adapter); must match "name".
+			"binding": "WORKER_SELF_REFERENCE",
+			"service": "oddframed"
+		}
+	],
+	"images": {
+		// Resizes next/image pictures (the logo) with Cloudflare Images.
+		"binding": "IMAGES"
+	},
+	// Error logs in the dashboard (Workers → oddframed → Logs).
+	"observability": {
+		"enabled": true
+	}
+}

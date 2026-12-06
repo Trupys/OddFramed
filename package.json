@@ -6,6 +6,9 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
+    "preview": "node scripts/no-local-secrets.mjs && opennextjs-cloudflare build && opennextjs-cloudflare preview",
+    "deploy": "node scripts/no-local-secrets.mjs && opennextjs-cloudflare build && opennextjs-cloudflare deploy -- --keep-vars",
+    "upload": "node scripts/no-local-secrets.mjs && opennextjs-cloudflare build && opennextjs-cloudflare upload -- --keep-vars",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
     "test:visual": "playwright test",
@@ -14,6 +17,7 @@
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1183.0",
     "@aws-sdk/s3-request-presigner": "^3.1183.0",
+    "@opennextjs/cloudflare": "^1.20.20",
     "@supabase/ssr": "^0.12.7",
     "@supabase/supabase-js": "^2.120.0",
     "clsx": "^2.1.1",
@@ -46,6 +50,10 @@
     "eslint": "^9.39.5",
     "eslint-config-next": "16.4.6",
     "tailwindcss": "^4.3.5",
-    "typescript": "^5"
+    "typescript": "^5",
+    "wrangler": "^4.171.0"
+  },
+  "overrides": {
+    "terser": "^5.51.4"
   }
 }

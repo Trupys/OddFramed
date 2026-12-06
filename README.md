@@ -2,7 +2,7 @@
 
 Photos placed on a world map (a globe on phones), grouped into collections.
 
-Built with Next.js 16, React 19, Tailwind CSS 4 and Mapbox GL. Data is stored in Supabase and photo files in Cloudflare R2. Hosted on Vercel.
+Built with Next.js 16, React 19, Tailwind CSS 4 and Mapbox GL. Data is stored in Supabase and photo files in Cloudflare R2. Hosted on Cloudflare Workers.
 
 ## Getting started
 
@@ -78,11 +78,21 @@ The tests use your installed Google Chrome. To approve an intended visual change
 npm run test:visual -- --update-snapshots
 ```
 
-CI (`.github/workflows/ci.yml`) runs lint, typecheck and a build on every push and pull request.
+CI (`.github/workflows/ci.yml`) runs lint, typecheck and the Cloudflare build on every push and pull request.
 
-## Deployment
+## Hosting on Cloudflare
 
-Vercel builds from `main`. Set the variables from `.env.example` in the Vercel project settings. Paste values without quotes; stray quotes and spaces are removed by the server anyway (`src/lib/env.ts`), because a quoted R2 secret makes every upload fail with "The request signature we calculated does not match". The build pre-renders every page, so it fails loudly if Supabase can't be reached, rather than publishing an empty site.
+The site runs on Cloudflare Workers as the Worker `oddframed`, built with the OpenNext adapter (`@opennextjs/cloudflare`; settings in `wrangler.jsonc` and `open-next.config.ts`). Pushing to `main` deploys it: Cloudflare Workers Builds builds it from GitHub.
+
+- **Build** (Workers & Pages → oddframed → Settings → Build): build command `npx opennextjs-cloudflare build`, deploy command `npx opennextjs-cloudflare deploy -- --keep-vars`. Under *Build variables and secrets*, add the `NEXT_PUBLIC_…` variables from `.env.example`: they are written into the site when it is built. The server falls back to these same values (`src/lib/env.ts`), so they don't need to be entered twice.
+- **Server settings** (Settings → Variables and Secrets): every other variable from `.env.example`, each as type **Secret** (secrets are never shown again and survive every deploy). Paste values without quotes; stray quotes and spaces are removed by the server anyway (`src/lib/env.ts`), because a quoted R2 secret makes every upload fail with "The request signature we calculated does not match".
+- **Never build for Cloudflare in a folder with `.env.local`**: the adapter packs every `.env` file into the deployed code. `npm run deploy` / `preview` / `upload` refuse to run there (`scripts/no-local-secrets.mjs`).
+- **Logs**: Workers & Pages → oddframed → Logs.
+- **Caching**: pages are rendered per request; the few pre-built files (robots.txt, the sitemap, icons) are served from the site's own files. Next.js's data cache is read-only here, so don't use `fetch(…, { next: { revalidate } })`, `unstable_cache` or `'use cache'` without first adding an R2 cache (opennext.js.org/cloudflare/caching).
+- **Sign-in refresh**: `src/proxy.ts` runs through the adapter's Node.js middleware support, which the adapter still calls experimental. The end-to-end test "an expired sign-in is renewed on the next page" checks it; run it after updating `@opennextjs/cloudflare` or Next.js.
+- **Testing the Cloudflare build locally**: copy the project to a folder without `.env` files, build there with `npx opennextjs-cloudflare build && npx opennextjs-cloudflare populateCache local`, start it with `npx wrangler dev --port 3100` (server settings from a `.dev.vars` file, as in `playwright.config.ts`), and run `BASE_URL=http://127.0.0.1:3100 npm run test:visual`.
+
+The build pre-renders the public pages, so it fails loudly if Supabase can't be reached, rather than publishing an empty site.
 
 ## Going live checklist
 
@@ -91,14 +101,14 @@ Things that live outside the code. Do them in this order.
 **Supabase**
 1. SQL Editor → run each file in `supabase/migrations/` that hasn't been run yet, oldest first. `20261202…_security_and_quotas.sql` closes serious security holes, so it is required. `20261204…_user_settings.sql` is needed for the Settings page (until then settings show defaults and can't be saved). `20261205…_photo_details.sql` adds focal length, exposure, place names and small previews, and renames "New Collection" to "Unsorted". `20261206…_plan_limits.sql` sets the plan limits (free 500 MB / 50 photos, Pro 25 GB / 2,500, Ultra 150 GB / 15,000); until it runs, the database still stops free accounts at 20 photos. `20261207…_map_card.sql` stores what the map's photo card shows; until it runs, the card shows title, place, exposure and camera, and that setting can't be saved. `20261208…_map_pin_size.sql` stores how big photos appear on the map; until it runs, they show at the medium size and that setting can't be saved.
 2. Authentication → URL Configuration → add `https://www.oddframed.com/auth/callback` (and `http://localhost:3000/auth/callback` for development) to the redirect URLs.
-3. Project Settings → API → copy the `service_role` key into `SUPABASE_SERVICE_ROLE_KEY` on Vercel. It is secret: never put it in `NEXT_PUBLIC_…` variables. Account deletion (Settings → Delete account) needs it.
+3. Project Settings → API → copy the `service_role` key into `SUPABASE_SERVICE_ROLE_KEY` on Cloudflare (a Secret). It is secret: never put it in `NEXT_PUBLIC_…` variables. Account deletion (Settings → Delete account) needs it.
 4. Google's consent screen shows your Supabase address (`…supabase.co`) unless you brand it: Google Cloud Console → Google Auth Platform → Branding → app name "OddFramed", logo, home page `https://www.oddframed.com`, privacy policy `https://www.oddframed.com/privacy`, terms `https://www.oddframed.com/terms`, and add `oddframed.com` under authorised domains; then submit for verification. To show `oddframed.com` instead of the Supabase address everywhere, Supabase → Project Settings → Custom Domains (paid add-on) can serve auth from e.g. `auth.oddframed.com`.
 
 **Cloudflare**
 1. R2 → `photo-storage` → Settings → Object lifecycle rules → add a rule: prefix `uploads/`, delete objects after 1 day. This removes uploads that were started but never finished, so they can't be used as free storage.
 2. Security → WAF → Custom rules → block requests where the hostname is `photos.oddframed.com` and the URI path starts with `/uploads/`. Unfinished uploads are then never publicly reachable.
-3. R2 → `photo-storage` → Settings → CORS policy → allow `PUT` from `https://www.oddframed.com` (and `http://localhost:3000`) with header `content-type`. Without this, browsers can't upload directly, and the slower server fallback (max ~4.5 MB per photo on Vercel) is used.
-4. DNS → set the `oddframed.com` record to "DNS only" (grey cloud), as Vercel recommends. The free-account limit per network depends on this.
+3. R2 → `photo-storage` → Settings → CORS policy → allow `PUT` from `https://www.oddframed.com` (and `http://localhost:3000`) with header `content-type`. Without this, browsers can't upload directly, and the slower server fallback (max 4 MB per photo) is used.
+4. Workers & Pages → oddframed → Settings → Domains & Routes → custom domain `www.oddframed.com`, and Rules → Redirect Rules → send `oddframed.com` to `https://www.oddframed.com` (keeping the path). The free-account limit per network reads the visitor's address from Cloudflare (`CF-Connecting-IP`).
 5. Optional, faster pages: Images → Transformations → enable for `oddframed.com`, then set `NEXT_PUBLIC_IMAGE_RESIZE_HOST=photos.oddframed.com`.
 
 **Stripe**

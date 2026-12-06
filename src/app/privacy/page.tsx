@@ -13,7 +13,7 @@ export default function PrivacyPage() {
     <LegalPage
       title="Privacy"
       path="/privacy"
-      updated="3 December 2026"
+      updated="6 December 2026"
       intro={
         <p>
           OddFramed is a small independent project. It keeps only what it needs to show your photos on your map, never
@@ -69,8 +69,10 @@ export default function PrivacyPage() {
                 <strong>Supabase</strong> stores accounts, photo details and settings, handles signing in, and sends the
                 emails that confirm your address or reset your password.
               </li>
-              <li><strong>Cloudflare</strong> stores the photo files and delivers them.</li>
-              <li><strong>Vercel</strong> runs the website (with short-lived technical logs).</li>
+              <li>
+                <strong>Cloudflare</strong> runs the website (with short-lived technical logs), and stores the photo files
+                and delivers them.
+              </li>
               <li>
                 <strong>Mapbox</strong> draws the map, and turns a photo&apos;s coordinates into a place name when you upload
                 or edit it.

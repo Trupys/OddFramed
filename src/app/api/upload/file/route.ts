@@ -10,8 +10,8 @@ import { addGear } from '@/lib/settings';
 /**
  * Fallback upload through the server, used when the browser can't PUT
  * directly to R2 (e.g. the bucket's CORS settings don't allow this site).
- * Vercel limits request bodies to about 4.5 MB, so the browser only uses this
- * for photos up to SERVER_UPLOAD_LIMIT (src/lib/constants.ts).
+ * The browser only uses this for photos up to SERVER_UPLOAD_LIMIT
+ * (src/lib/constants.ts), which keeps each request small.
  */
 export async function POST(req: NextRequest) {
   const { supabase, user } = await getRequestUser();

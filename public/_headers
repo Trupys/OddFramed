@@ -1,0 +1,12 @@
+# Headers for the site's own files on Cloudflare (pictures, fonts, scripts).
+# Pages get theirs from next.config.ts; keep the security headers in both the same.
+/*
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+  X-Frame-Options: DENY
+  Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=()
+  Strict-Transport-Security: max-age=63072000; includeSubDomains
+
+# Built scripts and styles have a unique name per version: cache them for good.
+/_next/static/*
+  Cache-Control: public,max-age=31536000,immutable
