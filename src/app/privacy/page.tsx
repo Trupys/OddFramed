@@ -40,7 +40,7 @@ export default function PrivacyPage() {
               </li>
               <li>
                 <strong>A one-way code of your network address</strong>, made when an account is created, to limit free
-                accounts per network. The address itself is never stored, and the code is deleted after 90 days.
+                accounts per network. OddFramed doesn&apos;t keep the address itself, and the code is deleted after 90 days.
               </li>
             </ul>
           ),
@@ -92,8 +92,9 @@ export default function PrivacyPage() {
                 <li>Your sign-in provider (for example Google) confirms who you are.</li>
               </ul>
               <p>
-                They handle your data only to run OddFramed for you. Some of them are based in the United States, so your
-                data may also be handled there.
+                They handle your data only to run OddFramed for you. Supabase and Cloudflare also keep technical logs,
+                including network addresses and sign-ins, for a limited time to run the service and protect it from
+                abuse. Some of these companies are based in the United States, so your data may also be handled there.
               </p>
             </>
           ),

@@ -132,6 +132,18 @@ export async function getObject(key: string): Promise<Response> {
   return res;
 }
 
+/**
+ * The first bytes of a stored file (enough to tell what kind of file it really
+ * is), without downloading the rest. Callers check ownership first.
+ */
+export async function readObjectStart(key: string, length = 256): Promise<Uint8Array> {
+  const command = new GetObjectCommand({ Bucket: config().bucket, Key: key });
+  const url = await getSignedUrl(getR2Client(), command, { expiresIn: 60 });
+  const res = await fetch(url, { headers: { Range: `bytes=0-${length - 1}` }, cache: "no-store" });
+  if (!res.ok) throw new Error(`Storage answered ${res.status}`);
+  return new Uint8Array(await res.arrayBuffer()).slice(0, length);
+}
+
 /** Every key under a prefix (the caller checks the prefix is the user's own). */
 export async function listKeys(prefix: string): Promise<string[]> {
   const keys: string[] = [];

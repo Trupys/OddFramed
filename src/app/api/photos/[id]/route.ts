@@ -82,6 +82,15 @@ export async function PATCH(req: NextRequest, context: Context) {
       description,
     } = validation.data;
 
+    // Only the owner's own photo, before anything is created for it.
+    const { data: existing, error: findError } = await supabase
+      .from('photos')
+      .select('id')
+      .eq('id', id)
+      .eq('user_id', user.id)
+      .maybeSingle();
+    if (findError || !existing) return jsonError(404, 'Photo not found');
+
     // Moving the photo to a new collection needs room for one on the plan.
     // The collection is made first, so it keeps the typed name.
     const newSlug = slugify(collectionSlug);

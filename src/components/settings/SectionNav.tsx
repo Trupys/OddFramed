@@ -4,9 +4,13 @@ import { useEffect, useRef, useState, type MouseEvent } from "react";
 import { Camera, CreditCard, Map as MapIcon, Palette, Upload, User, type LucideIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 
-const SETTINGS_SECTIONS: { id: string; label: string; icon: LucideIcon }[] = [
+/**
+ * `wrap`: the label with a soft hyphen where it may break on the smallest
+ * phones (below 390 px), where a long word is wider than its column.
+ */
+const SETTINGS_SECTIONS: { id: string; label: string; wrap?: string; icon: LucideIcon }[] = [
   { id: "profile", label: "Profile", icon: User },
-  { id: "appearance", label: "Appearance", icon: Palette },
+  { id: "appearance", label: "Appearance", wrap: "Appear\u00ADance", icon: Palette },
   { id: "map", label: "Map", icon: MapIcon },
   { id: "camera-bag", label: "Camera bag", icon: Camera },
   { id: "uploads", label: "Uploads", icon: Upload },
@@ -119,14 +123,15 @@ export function SectionNav() {
             className="absolute top-[13px] left-[calc(100%/12)] right-[calc(100%/12)] h-0.5 rounded-full bg-foreground origin-left transition-transform duration-300 ease-out"
             style={{ transform: `scaleX(${filled(active)})` }}
           />
-          {SETTINGS_SECTIONS.map(({ id, label, icon }, index) => (
+          {SETTINGS_SECTIONS.map(({ id, label, wrap, icon }, index) => (
             <li key={id} className="min-w-0">
               <a
                 {...link(id, label, index)}
+                aria-label={label}
                 className="group flex flex-col items-center gap-1.5 text-center text-[10px] leading-tight font-semibold text-muted-foreground hover:text-foreground aria-[current]:text-foreground transition-colors"
               >
                 <Node icon={icon} index={index} active={active} />
-                <span className="text-balance">{label}</span>
+                <span className="text-balance hyphens-none max-[389px]:hyphens-manual">{wrap ?? label}</span>
               </a>
             </li>
           ))}

@@ -1,11 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { errorMessage, getRequestUser, jsonError } from '@/lib/api';
 import { allowedMimeType, deleteR2Object, newObjectKey, publicUrlFor, putObject, thumbKeyFor, MAX_THUMB_BYTES } from '@/lib/r2';
-import { sniffPhoto } from '@/lib/photo-format';
+import { sniffPhoto, WEB_READY } from '@/lib/photo-format';
 import { checkCollectionRoom, checkQuota, describeInsertError, insertPhoto } from '@/lib/photos';
 import { createAdminClient, hasAdminClient } from '@/lib/supabase/admin';
 import { validatePhotoInput } from '@/lib/validations/photo';
-import { MAX_FILE_BYTES, formatBytes } from '@/lib/constants';
+import { MAX_FILE_BYTES, SERVER_UPLOAD_LIMIT, formatBytes } from '@/lib/constants';
 import { addGear } from '@/lib/settings';
 
 /**
@@ -20,6 +20,11 @@ export async function POST(req: NextRequest) {
   // Photo rows are added only by the server (users can't add them directly).
   if (!hasAdminClient()) return jsonError(503, "Uploads aren't available right now: the server isn't fully set up. Please try again later.");
 
+  // The browser only sends small photos this way; refuse big bodies before reading them.
+  if (Number(req.headers.get('content-length')) > SERVER_UPLOAD_LIMIT + MAX_THUMB_BYTES + 256 * 1024) {
+    return jsonError(413, `Photos over ${formatBytes(SERVER_UPLOAD_LIMIT)} can't be sent this way.`);
+  }
+
   let uploadedKey: string | null = null;
   try {
     const formData = await req.formData();
@@ -31,6 +36,11 @@ export async function POST(req: NextRequest) {
     }
     const mimeType = allowedMimeType(file.name, file.type);
     if (!mimeType) return jsonError(400, 'Unsupported file type. Use JPG, PNG, WEBP, AVIF or GIF.');
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    // Judge the file by its content too, never only by its name and type.
+    if (WEB_READY[sniffPhoto(bytes)]?.mime !== mimeType) {
+      return jsonError(400, "This file isn't a JPG, PNG, WEBP, AVIF or GIF photo.");
+    }
 
     const field = (name: string) => {
       const value = formData.get(name);
@@ -63,7 +73,7 @@ export async function POST(req: NextRequest) {
     if (!room.ok) return jsonError(room.status, room.error);
 
     const key = newObjectKey(user.id, file.name);
-    await putObject(key, new Uint8Array(await file.arrayBuffer()), mimeType);
+    await putObject(key, bytes, mimeType);
     uploadedKey = key;
 
     // Optional small preview: must really be a small JPEG.

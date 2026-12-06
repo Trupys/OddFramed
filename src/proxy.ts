@@ -8,6 +8,10 @@ import { fetchWithTimeout } from "@/lib/supabase/fetch";
  * Server Components cannot do themselves.
  */
 export async function proxy(request: NextRequest) {
+  if (isCrossSiteWrite(request)) {
+    return NextResponse.json({ error: "Requests must come from OddFramed itself." }, { status: 403 });
+  }
+
   let response = NextResponse.next({ request });
 
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -41,6 +45,36 @@ export async function proxy(request: NextRequest) {
   }
 
   return response;
+}
+
+/**
+ * A change (upload, edit, delete, settings) sent by another website. Sign-in
+ * cookies already aren't sent with those, so this is a second lock: browsers
+ * always say where such a request comes from (Origin, Sec-Fetch-Site), and
+ * only this site's own pages may change anything. Requests without those
+ * headers (Stripe's signed webhook, scripts) are judged by the routes
+ * themselves as before.
+ */
+function isCrossSiteWrite(request: NextRequest): boolean {
+  if (["GET", "HEAD", "OPTIONS"].includes(request.method)) return false;
+  const path = request.nextUrl.pathname;
+  if (!path.startsWith("/api/") || path === "/api/stripe/webhook") return false;
+
+  // Set by the browser itself; pages can't change it.
+  const site = request.headers.get("sec-fetch-site");
+  if (site === "cross-site" || site === "same-site") return true;
+
+  // Older browsers: the page's address must be the one this request was sent
+  // to. (Compared with the Host header, the address the browser connected
+  // to: Next.js may name its own address differently, e.g. "localhost".)
+  const origin = request.headers.get("origin");
+  const host = request.headers.get("host");
+  if (!origin || origin === "null" || !host) return false;
+  try {
+    return new URL(origin).host !== host;
+  } catch {
+    return true;
+  }
 }
 
 export const config = {

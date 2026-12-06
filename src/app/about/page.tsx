@@ -59,9 +59,10 @@ export default function AboutPage() {
           body: (
             <>
               <p>
-                Your photos are visible only to you. The location is kept for your map but, unless you switch this off
-                in Settings, removed from the photo files themselves, so a shared file doesn&apos;t reveal where it was
-                taken. You can download all your data or delete your account from Settings.
+                Only you see your photos on OddFramed: there are no public profiles or feeds. The location is kept for
+                your map but, unless you switch this off in Settings, removed from the photo files themselves, so a
+                shared file doesn&apos;t reveal where it was taken. You can download all your data or delete your
+                account from Settings.
               </p>
               <p>
                 No ads, and your data is never sold. The <Link href="/privacy">Privacy Policy</Link> lists exactly what

@@ -16,6 +16,11 @@ export async function POST(req: NextRequest) {
   const { supabase, user } = await getRequestUser();
   if (!user) return jsonError(401, 'Unauthorized');
 
+  // Refuse big bodies before reading them into memory.
+  if (Number(req.headers.get('content-length')) > MAX_AVATAR_BYTES) {
+    return jsonError(400, 'Profile photos must be smaller than 2 MB');
+  }
+
   let newKey: string | null = null;
   try {
     const bytes = new Uint8Array(await req.arrayBuffer());

@@ -8,9 +8,11 @@ import {
   headObject,
   isOwnPendingKey,
   publicUrlFor,
+  readObjectStart,
   thumbKeyFor,
   MAX_THUMB_BYTES,
 } from '@/lib/r2';
+import { sniffPhoto, WEB_READY } from '@/lib/photo-format';
 import { checkCollectionRoom, checkQuota, describeInsertError, insertPhoto } from '@/lib/photos';
 import { createAdminClient, hasAdminClient } from '@/lib/supabase/admin';
 import { validatePhotoInput } from '@/lib/validations/photo';
@@ -61,7 +63,13 @@ export async function POST(req: NextRequest) {
     };
 
     if (stored.size <= 0 || stored.size > MAX_FILE_BYTES) return reject(400, 'File is empty or too large');
-    if (!allowedMimeType(pendingKey, stored.contentType)) return reject(400, 'Unsupported file type. Use JPG, PNG, WEBP, AVIF or GIF.');
+    const mimeType = allowedMimeType(pendingKey, stored.contentType);
+    if (!mimeType) return reject(400, 'Unsupported file type. Use JPG, PNG, WEBP, AVIF or GIF.');
+    // Judge the file by its content too, never only by its name and the type
+    // the browser claimed: only real photos are kept.
+    if (WEB_READY[sniffPhoto(await readObjectStart(pendingKey))]?.mime !== mimeType) {
+      return reject(400, "This file isn't a JPG, PNG, WEBP, AVIF or GIF photo.");
+    }
 
     const validation = validatePhotoInput({
       title: body?.title || fileName,
@@ -98,7 +106,9 @@ export async function POST(req: NextRequest) {
     const pendingThumb = thumbKeyFor(pendingKey);
     const thumb = await headObject(pendingThumb).catch(() => null);
     if (thumb) {
-      if (thumb.size > 0 && thumb.size <= MAX_THUMB_BYTES && thumb.contentType === 'image/jpeg') {
+      const isJpeg = thumb.size > 0 && thumb.size <= MAX_THUMB_BYTES && thumb.contentType === 'image/jpeg' &&
+        sniffPhoto(await readObjectStart(pendingThumb)) === 'jpeg';
+      if (isJpeg) {
         thumbKey = thumbKeyFor(finalKey);
         await copyObject(pendingThumb, thumbKey);
       }

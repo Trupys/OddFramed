@@ -333,6 +333,9 @@ async function handleSupabase(req, res) {
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email ?? "")) return send(res, 400, { code: 400, error_code: "validation_failed", msg: "Unable to validate email address: invalid format" });
     const weak = weakPassword(password ?? "");
     if (weak) return send(res, 422, weak);
+    if (email.endsWith("@not-on-the-team.example")) {
+      return send(res, 400, { code: 400, error_code: "email_address_not_authorized", msg: `Email address "${email}" cannot be used as it is not authorized` });
+    }
     if (logins.has(email) || db.users.some((u) => u.email === email)) {
       // Supabase answers the same as for a new address, so nobody can probe for accounts.
       return send(res, 200, { id: randomUUID(), aud: "authenticated", role: "", email, identities: [], user_metadata: {}, app_metadata: {}, created_at: new Date().toISOString() });
@@ -465,7 +468,12 @@ async function handleSupabase(req, res) {
         if (refused) return send(res, 400, refused);
       }
     }
+    // Like supabase/migrations/20261212…: a renamed collection takes its photos along.
+    const renamed = table === "collections" && "slug" in changes ? rows.filter((row) => row.slug !== changes.slug).map((row) => ({ user_id: row.user_id, slug: row.slug })) : [];
     rows.forEach((row) => Object.assign(row, changes));
+    for (const old of renamed) {
+      db.photos.filter((p) => p.user_id === old.user_id && p.collection_slug === old.slug).forEach((p) => (p.collection_slug = changes.slug));
+    }
     return returnRows ? respondRows(req, res, rows) : send(res, 204);
   }
 
@@ -473,6 +481,12 @@ async function handleSupabase(req, res) {
     const rows = filtered();
     db[table] = db[table].filter((row) => !rows.includes(row));
     if (table === "photos") rows.forEach((row) => adjustStorage(row.user_id, -(Number(row.file_size) || 0)));
+    // Like supabase/migrations/20261212…: photos left in a deleted collection go to Unsorted.
+    if (table === "collections") {
+      for (const old of rows.filter((row) => !UNSORTED.includes(row.slug))) {
+        db.photos.filter((p) => p.user_id === old.user_id && p.collection_slug === old.slug).forEach((p) => (p.collection_slug = "unsorted"));
+      }
+    }
     return returnRows ? respondRows(req, res, rows) : send(res, 204);
   }
 
@@ -529,6 +543,15 @@ async function handleS3(req, res) {
   }
   if (req.method === "GET") {
     if (!object) return xmlError(404, "NoSuchKey");
+    const range = /^bytes=(\d+)-(\d+)$/.exec(String(req.headers.range ?? ""));
+    if (range) {
+      const start = Number(range[1]);
+      const end = Math.min(Number(range[2]), object.body.length - 1);
+      return send(res, 206, object.body.subarray(start, end + 1), {
+        "content-type": object.contentType,
+        "content-range": `bytes ${start}-${end}/${object.body.length}`,
+      });
+    }
     return send(res, 200, object.body, { "content-type": object.contentType });
   }
   if (req.method === "DELETE") {

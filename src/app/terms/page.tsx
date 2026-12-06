@@ -51,8 +51,8 @@ export default function TermsPage() {
               <li>You must be at least 14 years old to create an account.</li>
               <li>Keep your sign-in safe; you are responsible for what happens in your account.</li>
               <li>
-                One free account per person. Each plan has limits on storage, photos and collections; the free
-                plan&apos;s are shown in the profile menu.
+                One free account per person. Each plan has limits on storage, photos and collections, listed on the{" "}
+                <Link href="/pricing">Plans</Link> page.
               </li>
               <li>You can delete your account at any time in Settings → Plan &amp; account.</li>
             </ul>

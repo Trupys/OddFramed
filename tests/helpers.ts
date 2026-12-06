@@ -35,8 +35,15 @@ export async function setPlan(userId: string, plan: "free" | "pro" | "ultra") {
 }
 
 /** Put a file straight into the mock R2 bucket. */
-export async function putR2Object(key: string, body: string, contentType = "image/jpeg") {
-  await fetch(`${MOCK_R2}/photo-storage/${key}`, { method: "PUT", body, headers: { "content-type": contentType } });
+export async function putR2Object(key: string, body: string | Uint8Array, contentType = "image/jpeg") {
+  await fetch(`${MOCK_R2}/photo-storage/${key}`, { method: "PUT", body: body as BodyInit, headers: { "content-type": contentType } });
+}
+
+/** The first bytes of a real JPEG, followed by padding: enough to pass the "is it really a photo" check. */
+export function jpegBytes(length = 20): Uint8Array {
+  const bytes = new Uint8Array(length);
+  bytes.set([0xff, 0xd8, 0xff, 0xe0]);
+  return bytes;
 }
 
 export async function r2ObjectExists(key: string) {

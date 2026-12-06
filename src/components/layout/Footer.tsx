@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { INSTAGRAM_URL } from "@/lib/site";
 
 export function Footer() {
   return (
@@ -16,7 +17,7 @@ export function Footer() {
         <div className="flex items-center gap-3 sm:gap-6 text-xs tracking-widest text-muted-foreground">
           <Link href="/privacy" className="hover:text-accent transition-colors">Privacy</Link>
           <Link href="/terms" className="hover:text-accent transition-colors">Terms</Link>
-          <a href="https://www.instagram.com/oddframed?igsh=eHRrc3B4bTY2bXIy&utm_source=qr" className="hover:text-accent transition-colors" target="_blank" rel="noopener noreferrer">Instagram</a>
+          <a href={INSTAGRAM_URL} className="hover:text-accent transition-colors" target="_blank" rel="noopener noreferrer">Instagram</a>
         </div>
       </div>
     </footer>

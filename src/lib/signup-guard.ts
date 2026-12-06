@@ -44,15 +44,25 @@ export function clientIp(headers: Headers): string | null {
 export async function recordSignup(user: User, headers: Headers): Promise<void> {
   const secret = env("SIGNUP_IP_SECRET");
   if (!secret || !hasAdminClient()) return;
+  const admin = createAdminClient();
+  try {
+    await checkNewAccount(admin, secret, user, headers);
+  } finally {
+    // Keep the hashes only as long as they are useful (the Privacy page says
+    // 90 days). Done on every sign-in; the database also does it daily.
+    const cutoff = new Date(Date.now() - RETENTION_DAYS * 86_400_000).toISOString();
+    const { error } = await admin.from("signup_ips").delete().lt("created_at", cutoff);
+    if (error) console.error("Could not clear old sign-up records:", error.message);
+  }
+}
 
+async function checkNewAccount(admin: ReturnType<typeof createAdminClient>, secret: string, user: User, headers: Headers): Promise<void> {
   const createdAt = Date.parse(user.created_at);
   if (!Number.isFinite(createdAt) || Date.now() - createdAt > NEW_ACCOUNT_MS) return;
 
   const ip = clientIp(headers);
   if (!ip) return;
   const ipHash = createHmac("sha256", secret).update(ip).digest("hex");
-
-  const admin = createAdminClient();
   const since = new Date(Date.now() - WINDOW_DAYS * 86_400_000).toISOString();
 
   const { data: inserted, error: insertError } = await admin
@@ -74,8 +84,4 @@ export async function recordSignup(user: User, headers: Headers): Promise<void> 
     const { error } = await admin.from("users").update({ free_uploads_blocked: true }).eq("id", user.id);
     if (error) throw error;
   }
-
-  // Keep the hashes only as long as they are useful.
-  const cutoff = new Date(Date.now() - RETENTION_DAYS * 86_400_000).toISOString();
-  await admin.from("signup_ips").delete().lt("created_at", cutoff);
 }

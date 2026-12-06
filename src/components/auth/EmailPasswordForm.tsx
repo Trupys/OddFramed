@@ -40,6 +40,9 @@ export function authErrorMessage(error: { code?: string; status?: number; messag
       return "New accounts are paused right now. Please try again later.";
     case "email_address_invalid":
       return "Enter a valid email address.";
+    case "email_address_not_authorized":
+      // Supabase's own email service only writes to the project's team.
+      return "We can't send emails right now, so this can't be finished by email. Please try again later, or sign in another way.";
   }
   if (error.status === 429 || /rate limit|too many/i.test(error.message)) return "Too many attempts. Please wait a minute and try again.";
   return "Something went wrong. Please try again.";

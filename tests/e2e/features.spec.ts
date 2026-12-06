@@ -10,6 +10,7 @@ import {
   OWNER,
   loginAs,
   mockState,
+  jpegBytes,
   putR2Object,
   r2ObjectExists,
   resetMock,
@@ -326,6 +327,10 @@ test.describe("signed out", () => {
       ["//evil.example/x", "/"],
       ["/\\evil.example", "/"],
       ["https://evil.example", "/"],
+      // Paths a browser would resolve to "//evil.example": refused too.
+      ["/.//evil.example", "/"],
+      ["/%2e//evil.example", "/"],
+      ["/a/..//evil.example", "/"],
       ["/collections/šiauliai", "/collections/%C5%A1iauliai"],
     ]) {
       const ctx2 = await playwright.request.newContext({
@@ -347,6 +352,15 @@ test.describe("signed out", () => {
     const res = await request.get("/auth/callback?code=bad&next=//evil.example", { maxRedirects: 0 });
     expect(res.status()).toBe(307);
     expect(res.headers()["location"]).toBe("/?auth_error=true");
+  });
+
+  test("sign-up explains when Supabase can't send its email", async ({ page }) => {
+    // Without a custom email sender, Supabase only writes to the project's team.
+    await page.goto("/");
+    await page.getByLabel("Email address").fill("someone@not-on-the-team.example");
+    await password(page).fill("Long-Password-1");
+    await page.getByRole("button", { name: "Create account", exact: true }).click();
+    await expect(page.getByText("We can't send emails right now, so this can't be finished by email.")).toBeVisible();
   });
 });
 
@@ -1104,6 +1118,29 @@ test.describe("header and settings", () => {
     await expect(page.getByRole("link", { name: /Settings, back to the map/ })).toBeVisible();
   });
 
+  test("on the smallest phones the Settings section names don't run into each other", async ({ browser, baseURL }) => {
+    for (const width of [320, 340, 360, 375, 390]) {
+      const context = await browser.newContext({ viewport: { width, height: 700 }, hasTouch: true, isMobile: true });
+      await loginAs(context, baseURL!);
+      const page = await context.newPage();
+      await page.goto("/settings");
+      const nav = page.getByRole("navigation", { name: "Settings sections" });
+      await expect(nav).toBeVisible();
+      const boxes = await nav.locator("li span.text-balance").evaluateAll((spans) =>
+        spans.map((span) => {
+          const range = document.createRange();
+          range.selectNodeContents(span);
+          const rects = [...range.getClientRects()];
+          return { left: Math.min(...rects.map((r) => r.left)), right: Math.max(...rects.map((r) => r.right)) };
+        }),
+      );
+      expect(boxes).toHaveLength(6);
+      // A visible gap between neighbours, not just "not overlapping".
+      for (let i = 1; i < boxes.length; i++) expect(boxes[i].left - boxes[i - 1].right, `gap before label ${i + 1} at ${width}px`).toBeGreaterThanOrEqual(2);
+      await context.close();
+    }
+  });
+
   test("on phones the Settings sections stay at the top of the screen while scrolling", async ({ browser, baseURL }) => {
     const context = await browser.newContext(PHONE);
     await loginAs(context, baseURL!);
@@ -1316,13 +1353,13 @@ test.describe("upload API safety", () => {
   test("commit moves the file out of uploads/, uses its real size and is safe to repeat", async ({ page }) => {
     const pending = `uploads/${OWNER.id}/manual.jpg`;
     const saved = `photos/${OWNER.id}/manual.jpg`;
-    await putR2Object(pending, "1234567");
+    await putR2Object(pending, jpegBytes(20));
     const body = { r2Key: pending, fileName: "manual.jpg", title: "Manual", fileSize: 1, publicUrl: "https://evil.example/x.jpg" };
 
     const first = await page.request.post("/api/upload/commit", { data: body });
     expect(first.status()).toBe(200);
     const photo = (await first.json()).photo;
-    expect(photo.file_size).toBe(7);
+    expect(photo.file_size).toBe(20);
     expect(photo.r2_key).toBe(saved);
     expect(photo.public_url).toBe(`http://127.0.0.1:54331/photo-storage/${saved}`);
     expect(await r2ObjectExists(saved)).toBe(true);
@@ -1333,6 +1370,74 @@ test.describe("upload API safety", () => {
     expect((await again.json()).photo.id).toBe(photo.id);
     expect(await r2ObjectExists(saved)).toBe(true);
     expect((await ownerPhotos()).filter((p) => p.r2_key === saved)).toHaveLength(1);
+  });
+
+  test("a file that isn't really a photo is refused, whatever its name and type say", async ({ page }) => {
+    // Direct upload: named .jpg and stored as image/jpeg, but not a JPEG inside.
+    const pending = `uploads/${OWNER.id}/fake.jpg`;
+    await putR2Object(pending, "<html><script>alert(1)</script></html>");
+    const res = await page.request.post("/api/upload/commit", { data: { r2Key: pending, title: "Fake" } });
+    expect(res.status()).toBe(400);
+    expect((await res.json()).error).toMatch(/isn't a JPG, PNG, WEBP, AVIF or GIF photo/);
+    expect(await r2ObjectExists(pending)).toBe(false);
+    expect(await r2ObjectExists(`photos/${OWNER.id}/fake.jpg`)).toBe(false);
+    expect((await ownerPhotos()).some((p) => p.title === "Fake")).toBe(false);
+
+    // A real JPEG with a fake small preview: the photo is kept, the preview isn't.
+    const real = `uploads/${OWNER.id}/real.jpg`;
+    await putR2Object(real, jpegBytes(30));
+    await putR2Object(`${real}.thumb.jpg`, "not a jpeg at all");
+    const ok = await page.request.post("/api/upload/commit", { data: { r2Key: real, title: "Real" } });
+    expect(ok.status()).toBe(200);
+    expect((await ok.json()).photo.thumb_key).toBeNull();
+    expect(await r2ObjectExists(`photos/${OWNER.id}/real.jpg.thumb.jpg`)).toBe(false);
+
+    // Upload through the server: the same check.
+    const viaServer = await page.request.post("/api/upload/file", {
+      multipart: { file: { name: "fake.jpg", mimeType: "image/jpeg", buffer: Buffer.from("GIF89a-but-not-really-a-jpeg") }, title: "Fake 2" },
+    });
+    expect(viaServer.status()).toBe(400);
+    expect((await ownerPhotos()).some((p) => p.title === "Fake 2")).toBe(false);
+  });
+
+  test("changes sent from another website are refused", async ({ page, baseURL }) => {
+    const evil = { origin: "https://evil.example", "sec-fetch-site": "cross-site" };
+    expect((await page.request.post("/api/collections", { data: { title: "From Evil" }, headers: evil })).status()).toBe(403);
+    expect((await page.request.delete("/api/photos/p01", { headers: evil })).status()).toBe(403);
+    expect((await page.request.patch("/api/settings", { data: { theme: "dark" }, headers: evil })).status()).toBe(403);
+    // Older browsers only say where the page was.
+    expect((await page.request.post("/api/collections", { data: { title: "From Evil" }, headers: { origin: "https://evil.example" } })).status()).toBe(403);
+    // The photo domain is a different site too.
+    expect((await page.request.post("/api/collections", { data: { title: "From Photos" }, headers: { origin: "http://photos.example", "sec-fetch-site": "same-site" } })).status()).toBe(403);
+    expect((await mockState()).collections.some((c) => c.slug === "from-evil" || c.slug === "from-photos")).toBe(false);
+    expect((await ownerPhotos()).some((p) => p.id === "p01")).toBe(true);
+    // The site's own pages still work.
+    await setPlan(OWNER.id, "pro");
+    const own = await page.request.post("/api/collections", { data: { title: "From Home" }, headers: { origin: new URL(baseURL!).origin, "sec-fetch-site": "same-origin" } });
+    expect(own.status()).toBe(200);
+  });
+
+  test("renaming or deleting a collection straight through Supabase keeps its photos with it", async () => {
+    // (supabase/migrations/20261212…) Otherwise the photos would keep the old
+    // name, which shows as an extra collection past the plan's limit.
+    const headers = { apikey: "test-anon-key", Authorization: `Bearer ${testAccessToken(OWNER)}`, "Content-Type": "application/json" };
+    const renamed = await fetch(`${MOCK_SUPABASE}/rest/v1/collections?user_id=eq.${OWNER.id}&slug=eq.lisbon`, { method: "PATCH", headers, body: JSON.stringify({ slug: "sneaky" }) });
+    expect(renamed.status).toBe(204);
+    let photos = await ownerPhotos();
+    expect(photos.filter((p) => p.collection_slug === "lisbon")).toHaveLength(0);
+    expect(photos.filter((p) => p.collection_slug === "sneaky").length).toBeGreaterThan(0);
+
+    const deleted = await fetch(`${MOCK_SUPABASE}/rest/v1/collections?user_id=eq.${OWNER.id}&slug=eq.sneaky`, { method: "DELETE", headers });
+    expect(deleted.status).toBe(204);
+    photos = await ownerPhotos();
+    expect(photos.filter((p) => p.collection_slug === "sneaky")).toHaveLength(0);
+  });
+
+  test("editing a photo that isn't yours (or doesn't exist) creates nothing", async ({ page }) => {
+    await setPlan(OWNER.id, "pro");
+    const res = await page.request.patch("/api/photos/00000000-0000-4000-8000-000000000000", { data: { title: "Ghost", collectionSlug: "Ghost Town" } });
+    expect(res.status()).toBe(404);
+    expect((await mockState()).collections.some((c) => c.slug === "ghost-town")).toBe(false);
   });
 
   test("a rejected upload is removed from uploads/", async ({ page }) => {
