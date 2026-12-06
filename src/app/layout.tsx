@@ -31,9 +31,34 @@ const plexMono = IBM_Plex_Mono({
 });
 const FONT_VARIABLES = [chelseaMarket, inter, fraunces, plexMono].map((f) => f.variable).join(" ");
 
-// Icons come from app/favicon.ico, app/icon.png and app/apple-icon.png; the
-// link preview picture from app/opengraph-image.png.
-export const metadata: Metadata = {
+/**
+ * The browser tab's icon in the theme the user chose: a dark mark on light
+ * pages, a light one on dark pages, or (following the device) one that
+ * switches by itself. public/favicon.ico is for browsers without SVG icons.
+ */
+const TAB_ICON = {
+  light: "/icons/favicon-light.svg",
+  dark: "/icons/favicon-dark.svg",
+  system: "/icons/favicon.svg",
+} as const;
+
+// The home-screen icon comes from app/apple-icon.png; the link preview
+// picture from app/opengraph-image.jpg.
+export async function generateMetadata(): Promise<Metadata> {
+  const user = await getSessionUser();
+  const theme = user ? (await getUserSettings(user.id)).theme : "system";
+  return {
+    ...METADATA,
+    icons: {
+      icon: [
+        { url: "/favicon.ico", sizes: "48x48" },
+        { url: TAB_ICON[theme], type: "image/svg+xml" },
+      ],
+    },
+  };
+}
+
+const METADATA: Metadata = {
   metadataBase: new URL(SITE_URL),
   title: { default: `${SITE_NAME} · ${SITE_TAGLINE}`, template: `%s · ${SITE_NAME}` },
   description: SITE_DESCRIPTION,

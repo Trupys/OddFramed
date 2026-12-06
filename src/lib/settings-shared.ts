@@ -12,11 +12,12 @@ export const FONTS = [
 export type FontChoice = (typeof FONTS)[number]["id"];
 export const FONT_IDS = FONTS.map((f) => f.id) as FontChoice[];
 
-/** What the photo card on the map can show (Settings -> Map); the photo itself always shows. */
+/**
+ * What the photo card on the map can show (Settings -> Map). The photo, the
+ * place and the date taken always show.
+ */
 export const MAP_CARD_FIELDS = [
   { id: "title", label: "Title" },
-  { id: "place", label: "Place" },
-  { id: "date", label: "Date taken" },
   { id: "exposure", label: "Aperture, shutter & ISO" },
   { id: "camera", label: "Camera & lens" },
 ] as const;
@@ -64,7 +65,7 @@ export const DEFAULT_SETTINGS: UserSettings = {
   lenses: [],
   defaultCollection: null,
   stripLocation: true,
-  mapCard: ["title", "place", "exposure", "camera"],
+  mapCard: ["title", "exposure", "camera"],
   mapPinSize: "medium",
 };
 

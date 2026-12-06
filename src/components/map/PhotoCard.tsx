@@ -33,16 +33,17 @@ export function cardPhoto(image: ImageData): CardPhoto {
 }
 
 /**
- * A photo with the details the user chose (Settings -> Map): shown when
- * pointing at a pin on the map, and on the sign-in screen's preview.
+ * A photo with where and when it was taken, and the details the user chose
+ * (Settings -> Map): shown when pointing at a pin on the map, and on the
+ * sign-in screen's preview.
  * Made of spans, so it can sit inside the pin's button. `small`: tighter, for
  * the sign-in preview on phones.
  */
 export function PhotoCard({ photo, fields, small = false, className }: { photo: CardPhoto; fields: readonly MapCardField[]; small?: boolean; className?: string }) {
   const show = (field: MapCardField) => fields.includes(field);
   const title = show("title") && photo.title;
-  const place = show("place") && photo.place;
-  const date = show("date") && photo.date;
+  const place = photo.place;
+  const date = photo.date;
   const exposure = show("exposure") ? photo.exposure : [];
   const camera = show("camera") && photo.camera;
   const details = title || place || date || exposure.length > 0 || camera;
@@ -57,7 +58,7 @@ export function PhotoCard({ photo, fields, small = false, className }: { photo: 
             <span className="block">
               {title && <span className={cn("block font-bold tracking-tight", small ? "text-xs line-clamp-2" : "text-sm truncate")}>{title}</span>}
               {place && <span className="block text-[9px] font-extrabold uppercase tracking-widest text-muted-foreground mt-0.5 truncate">{place}</span>}
-              {date && <span className="block text-[10px] text-muted-foreground mt-0.5">{date}</span>}
+              {date && <span className="block text-[11px] font-medium text-foreground/70 mt-0.5">{date}</span>}
             </span>
           )}
           {exposure.length > 0 && (

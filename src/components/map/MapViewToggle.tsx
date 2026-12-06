@@ -32,9 +32,11 @@ export function MapViewSwitch({ view, onChange, className }: { view: MapView; on
   );
 }
 
+/** The look of the controls on a map's corners. */
+export const MAP_CONTROL =
+  "inline-flex items-center rounded-full border border-border bg-card/90 text-foreground/75 shadow-md backdrop-blur-md transition-colors hover:text-foreground hover:border-foreground/50";
 /** The round buttons on a map's corner. */
-const ROUND_BUTTON =
-  "inline-flex size-9 items-center justify-center rounded-full border border-border bg-card/90 text-foreground/75 shadow-md backdrop-blur-md transition-colors hover:text-foreground hover:border-foreground/50";
+const ROUND_BUTTON = `${MAP_CONTROL} size-9 justify-center`;
 
 /** A round button that switches a map between the map and satellite photos. */
 export function SatelliteButton({ view, onChange, className }: { view: MapView; onChange: (view: MapView) => void; className?: string }) {

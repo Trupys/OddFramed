@@ -3,7 +3,7 @@
 import { useEffect, useState, useRef } from "react";
 import Link from "next/link";
 import { usePathname, useParams, useRouter } from "next/navigation";
-import Image from "next/image";
+import { LogoMark } from "@/components/brand/LogoMark";
 import dynamic from "next/dynamic";
 import type { AccountSummary } from "@/types";
 import { cn } from "@/lib/utils";
@@ -283,15 +283,8 @@ export function Header({ user, collectionTitles, paymentsEnabled, defaultCollect
                 )}
               </div>
             ) : (
-              <Link href="/" className="transition-opacity hover:opacity-80" aria-label="OddFramed home">
-                <Image
-                  src="/logo.png"
-                  alt=""
-                  width={36}
-                  height={36}
-                  className="h-9 w-9 object-contain rounded-md"
-                  priority
-                />
+              <Link href="/" className="text-foreground transition-opacity hover:opacity-80" aria-label="OddFramed home">
+                <LogoMark className="h-9 w-9" />
               </Link>
             )}
           </div>

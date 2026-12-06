@@ -521,7 +521,7 @@ export function SettingsClient({
                     );
                   })}
                 </div>
-                <p className="text-[11px] text-muted-foreground mt-2">The photo itself always shows. Details a photo doesn&apos;t have are left out.</p>
+                <p className="text-[11px] text-muted-foreground mt-2">The photo, where it was taken and the date always show. Details a photo doesn&apos;t have are left out.</p>
 
                 <span className={cn(LABEL, "mt-6")} id="map-pin-size-label">Photo size on the map</span>
                 <div role="radiogroup" aria-labelledby="map-pin-size-label" className="grid grid-cols-3 gap-2 sm:gap-3 max-w-sm">
@@ -708,7 +708,7 @@ function PasswordRow({ email, resetting, onSaved }: { email: string; resetting: 
     setOpen(false);
     setPassword("");
     setError(null);
-    if (resetting) window.history.replaceState(window.history.state, "", "/settings");
+    if (resetting) window.history.replaceState(null, "", "/settings");
   };
 
   const save = async (e: React.FormEvent) => {

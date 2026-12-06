@@ -1,14 +1,12 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { usePathname } from "next/navigation";
 import { Search, Upload, X } from "lucide-react";
 import { CollectionOption, ImageData } from "@/types";
-import { Gallery, type GalleryHandle } from "@/components/gallery/Gallery";
-import { GlobeMap } from "@/components/map/GlobeMap";
+import { Gallery } from "@/components/gallery/Gallery";
 import { SortPill } from "@/components/ui/SortPill";
 import { openUploadWindow } from "@/lib/ui-events";
-import type { MapCardField, MapPinSize } from "@/lib/settings-shared";
 
 export type PhotoSort = "newest" | "oldest" | "title" | "camera";
 
@@ -24,8 +22,6 @@ interface SingleCollectionClientProps {
   sort: PhotoSort;
   collections: CollectionOption[];
   gear?: { cameras: string[]; lenses: string[] };
-  /** The map's photo cards and photo size, from Settings -> Map. */
-  map: { cardFields: MapCardField[]; pinSize: MapPinSize };
 }
 
 /** When the photo was taken, falling back to when it was uploaded. */
@@ -38,9 +34,8 @@ function distinct(values: string[]): string[] {
   return [...new Set(values.filter(Boolean))].sort((a, b) => a.localeCompare(b));
 }
 
-export function SingleCollectionClient({ initialImages, sort: initialSort, collections, gear, map }: SingleCollectionClientProps) {
+export function SingleCollectionClient({ initialImages, sort: initialSort, collections, gear }: SingleCollectionClientProps) {
   const pathname = usePathname();
-  const gallery = useRef<GalleryHandle>(null);
   const [query, setQuery] = useState("");
   const [camera, setCamera] = useState("all");
   const [lens, setLens] = useState("all");
@@ -51,7 +46,7 @@ export function SingleCollectionClient({ initialImages, sort: initialSort, colle
   const [sort, setSort] = useState<PhotoSort>(initialSort);
   const changeSort = (next: PhotoSort) => {
     setSort(next);
-    window.history.replaceState(window.history.state, "", next === "newest" ? pathname : `${pathname}?sort=${next}`);
+    window.history.replaceState(null, "", next === "newest" ? pathname : `${pathname}?sort=${next}`);
   };
 
   const sortedImages = [...initialImages].sort((a, b) => {
@@ -110,20 +105,6 @@ export function SingleCollectionClient({ initialImages, sort: initialSort, colle
 
   return (
     <div>
-      {/* Where this collection's photos were taken (those the search shows). */}
-      {initialImages.some((image) => image.location) && (
-        <div className="px-4 md:px-8 max-w-7xl mx-auto mb-6">
-          <div className="h-[clamp(11rem,32svh,18rem)] rounded-sm border border-border/60 bg-muted/30 overflow-hidden shadow-sm">
-            <GlobeMap
-              compact
-              images={visibleImages}
-              cardFields={map.cardFields}
-              pinSize={map.pinSize}
-              onOpen={(image) => gallery.current?.open(image.id)}
-            />
-          </div>
-        </div>
-      )}
       {/* Nothing to search, filter or sort with a single photo. */}
       {sortedImages.length > 1 && (
         <div className="flex flex-wrap items-center justify-between gap-2 mb-6 px-4 md:px-8 max-w-7xl mx-auto">
@@ -172,7 +153,7 @@ export function SingleCollectionClient({ initialImages, sort: initialSort, colle
           </div>
         </div>
       ) : (
-        <Gallery ref={gallery} images={visibleImages} collections={collections} gear={gear} />
+        <Gallery images={visibleImages} collections={collections} gear={gear} />
       )}
     </div>
   );

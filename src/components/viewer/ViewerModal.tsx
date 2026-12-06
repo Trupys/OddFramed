@@ -64,9 +64,9 @@ function sizeText(image: ImageData): string {
   return parts.join(" · ");
 }
 
-/** "14 Jul 2025, 18:30" in the viewer's language, or "Unknown". */
+/** "14 Jul 2025, 18:30" in the viewer's language, or "" when not known. */
 function formatTakenDate(iso?: string): string {
-  if (!iso || Number.isNaN(Date.parse(iso))) return "Unknown";
+  if (!iso || Number.isNaN(Date.parse(iso))) return "";
   const d = new Date(iso);
   const date = d.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
   // Dates saved without a time were stored at noon: don't invent a time for them.
@@ -387,9 +387,15 @@ export function ViewerModal({ image, isOpen, collections, gear, position, onClos
         throw new Error(resData.error || "Failed to update photo metadata");
       }
 
+      // Back to the photo, with its new details. Moved to another collection:
+      // that collection opens, showing it.
       setIsEditing(false);
-      onClose();
-      router.refresh();
+      const movedTo: unknown = resData.photo?.collection_slug;
+      if (typeof movedTo === "string" && movedTo && movedTo !== image.collectionSlug && window.location.pathname.startsWith("/collections/")) {
+        router.push(`/collections/${encodeURIComponent(movedTo)}?photo=${encodeURIComponent(image.id)}`);
+      } else {
+        router.refresh();
+      }
     } catch (err) {
       console.error("Failed to update photo:", err);
       setEditError(err instanceof Error && err.message ? err.message : "Failed to save edits");
@@ -548,19 +554,19 @@ export function ViewerModal({ image, isOpen, collections, gear, position, onClos
                 )}
 
                 <div className="pt-4 mt-2 lg:pt-6 border-t border-border/20 space-y-2 lg:space-y-4 w-full max-w-sm mx-auto">
-                  {/* Camera details. Unknown values say so instead of being left out. */}
+                  {/* Photo details: only the ones this photo has (nothing "Unknown"). */}
                   <dl className="space-y-1 lg:space-y-2 text-xs lg:text-sm">
                     {[
-                      { label: "Camera", value: image.metadata.camera || "Unknown", truncate: true },
-                      { label: "Lens", value: image.metadata.lens || "Unknown", truncate: true },
-                      { label: "Focal Length", value: image.metadata.focalLength || "Unknown" },
-                      { label: "Aperture", value: image.metadata.aperture ? `ƒ/${image.metadata.aperture}` : "Unknown" },
-                      { label: "Shutter Speed", value: image.metadata.shutterSpeed ? `${image.metadata.shutterSpeed}s` : "Unknown" },
-                      { label: "ISO", value: image.metadata.iso || "Unknown" },
-                      ...(image.metadata.exposureBias ? [{ label: "Exposure", value: image.metadata.exposureBias }] : []),
+                      { label: "Camera", value: image.metadata.camera, truncate: true },
+                      { label: "Lens", value: image.metadata.lens, truncate: true },
+                      { label: "Focal Length", value: image.metadata.focalLength },
+                      { label: "Aperture", value: image.metadata.aperture && `ƒ/${image.metadata.aperture}` },
+                      { label: "Shutter Speed", value: image.metadata.shutterSpeed && `${image.metadata.shutterSpeed}s` },
+                      { label: "ISO", value: image.metadata.iso },
+                      { label: "Exposure", value: image.metadata.exposureBias },
                       { label: "Taken", value: formatTakenDate(image.takenAt) },
-                      ...(sizeText(image) ? [{ label: "Size", value: sizeText(image) }] : []),
-                    ].map(({ label, value, truncate }) => (
+                      { label: "Size", value: sizeText(image) },
+                    ].filter((row) => row.value).map(({ label, value, truncate }) => (
                       <div key={label} className="flex justify-between items-center gap-4 py-1 lg:py-1.5 border-b border-border/10">
                         <dt className="text-muted-foreground shrink-0">{label}</dt>
                         <dd
@@ -572,19 +578,15 @@ export function ViewerModal({ image, isOpen, collections, gear, position, onClos
                         </dd>
                       </div>
                     ))}
-                    <div className="flex justify-between items-start gap-4 py-1 lg:py-1.5 border-b border-border/10">
-                      <dt className="text-muted-foreground shrink-0">Location</dt>
-                      <dd className="font-medium text-foreground text-right min-w-0">
-                        {image.location ? (
-                          <>
-                            {image.place && <span className="block break-words">{image.place}</span>}
-                            <LocationPreview key={image.id} image={image} location={image.location} />
-                          </>
-                        ) : (
-                          "Not set"
-                        )}
-                      </dd>
-                    </div>
+                    {image.location && (
+                      <div className="flex justify-between items-start gap-4 py-1 lg:py-1.5 border-b border-border/10">
+                        <dt className="text-muted-foreground shrink-0">Location</dt>
+                        <dd className="font-medium text-foreground text-right min-w-0">
+                          {image.place && <span className="block break-words">{image.place}</span>}
+                          <LocationPreview key={image.id} image={image} location={image.location} />
+                        </dd>
+                      </div>
+                    )}
                   </dl>
 
                   {/* Actions */}

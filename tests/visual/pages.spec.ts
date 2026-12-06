@@ -10,7 +10,7 @@ import { loginAs, resetMock, settle } from "../helpers";
 // is masked by default. Set VISUAL_UNMASK_MAP=1 to compare it too.
 const maskMap = !process.env.VISUAL_UNMASK_MAP;
 const mapMask = (page: Page) => (maskMap ? [page.locator(".mapboxgl-canvas")] : []);
-// Windows opened over a collection page: its map, which loads at its own pace, stays out of the picture.
+// The map, which loads at its own pace, stays out of the picture (windows and menus over it).
 const hideMap = path.join(__dirname, "hide-map.css");
 const IMAGES = path.join(__dirname, "..", "fixtures", "images");
 
@@ -63,6 +63,16 @@ test.describe("logged in", () => {
     await expect(page).toHaveScreenshot("home.png", { mask: mapMask(page) });
   });
 
+  test("home: the menu choosing which collections the map shows", async ({ page }) => {
+    await page.goto("/");
+    await expect(page.locator(".mapboxgl-marker").first()).toBeVisible();
+    await waitForMap(page);
+    await page.getByRole("button", { name: /Collections on the map/ }).click();
+    await page.getByRole("group", { name: "Collections on the map" }).getByLabel("Tokyo").uncheck();
+    await page.waitForTimeout(400);
+    await expect(page).toHaveScreenshot("home-collections-menu.png", { stylePath: hideMap });
+  });
+
   test("settings", async ({ page }) => {
     await page.goto("/settings");
     await settle(page);
@@ -72,8 +82,8 @@ test.describe("logged in", () => {
   test("dark theme", async ({ page }) => {
     expect((await page.request.patch("/api/settings", { data: { theme: "dark" } })).status()).toBe(200);
     await page.goto("/collections/lisbon");
-    await waitForMap(page);
-    await expect(page).toHaveScreenshot("gallery-lisbon-dark.png", { fullPage: true, mask: mapMask(page) });
+    await settle(page);
+    await expect(page).toHaveScreenshot("gallery-lisbon-dark.png", { fullPage: true });
   });
 
   test("profile menu: plan, storage and photo limits", async ({ page }) => {
@@ -148,8 +158,8 @@ test.describe("logged in", () => {
     test(`gallery: ${slug}`, async ({ page }) => {
       await page.goto(`/collections/${slug}`);
       await expect(page.locator("header")).toContainText(title);
-      await waitForMap(page); // the collection's own map, with its photos
-      await expect(page).toHaveScreenshot(`gallery-${slug}.png`, { fullPage: true, mask: mapMask(page) });
+      await settle(page); // only its photos: the map is on the home page
+      await expect(page).toHaveScreenshot(`gallery-${slug}.png`, { fullPage: true });
     });
   }
 

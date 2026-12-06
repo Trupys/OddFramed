@@ -5,6 +5,7 @@ import Stripe from "stripe";
 import exifr from "exifr";
 import {
   MOCK_R2,
+  MOCK_SUPABASE,
   OTHER_USER,
   OWNER,
   loginAs,
@@ -869,14 +870,17 @@ test.describe("signed in", () => {
     expect(p04.lens).toBe("RF-S 18-45mm");
   });
 
-  test("viewer shows Unknown for missing camera data, never made-up values", async ({ page }) => {
+  test("viewer leaves out camera data a photo doesn't have, never shows made-up values or Unknown", async ({ page }) => {
     await page.goto("/collections/iceland");
     await page.locator('[id="p05"]').click();
     await expect(page.getByRole("heading", { name: "Reynisfjara" })).toBeVisible();
     await expect(page.getByText("ƒ/1.8")).toHaveCount(0);
     await expect(page.getByText("1/1000s")).toHaveCount(0);
-    // Camera, lens, focal length, aperture, shutter speed and ISO.
-    await expect(page.getByText("Unknown")).toHaveCount(6);
+    await expect(page.getByText("Unknown")).toHaveCount(0);
+    const details = page.locator("[data-viewer-details] dl dt");
+    for (const missing of ["Camera", "Lens", "Focal Length", "Aperture", "Shutter Speed", "ISO"]) {
+      await expect(details.filter({ hasText: new RegExp(`^${missing}$`) })).toHaveCount(0);
+    }
   });
 
   test("deleting a photo removes it and frees its storage", async ({ page }) => {
@@ -939,6 +943,28 @@ test.describe("signed in", () => {
     await expect(page).toHaveURL(/\/$/);
     await expect(page.getByRole("button", { name: /with Google/ })).toBeVisible();
     await expect(page.getByRole("button", { name: /Test User/ })).toHaveCount(0);
+  });
+
+  test("after saving an edit, the photo stays open, even when its new date moves it in the list", async ({ page }) => {
+    await page.goto("/collections/iceland");
+    await page.locator('[id="p04"]').click(); // Harpa, the oldest: last in "newest first"
+    await page.getByRole("button", { name: /Edit Parameters/ }).click();
+    await page.locator("#edit-date").fill("2026-03-09T09:30"); // now the newest: first in the list
+    await page.getByRole("button", { name: /Save Parameters/ }).click();
+
+    await expect(page.getByText("Edit Photo Parameters")).toBeHidden();
+    await expect(page.getByRole("heading", { name: "Harpa" })).toBeVisible();
+    await expect(page.locator("[data-taken]")).toContainText("2026");
+    await expect(page).toHaveURL(/\/collections\/iceland\?photo=p04$/);
+    await expect.poll(() => page.locator("[data-image-card]").evaluateAll((els) => els.map((e) => e.id))).toEqual(["p04", "p06", "p05"]);
+    await expect(page.getByRole("heading", { name: "Harpa" })).toBeVisible();
+
+    // Moved to another collection: that collection opens, still showing the photo.
+    await page.getByRole("button", { name: /Edit Parameters/ }).click();
+    await page.locator("#edit-collection").selectOption("lisbon");
+    await page.getByRole("button", { name: /Save Parameters/ }).click();
+    await expect(page).toHaveURL(/\/collections\/lisbon\?photo=p04$/);
+    await expect(page.getByRole("heading", { name: "Harpa" })).toBeVisible();
   });
 
   test("cancelled edits are forgotten when the photo is reopened", async ({ page }) => {
@@ -1523,7 +1549,7 @@ test.describe("photos, collections and your account", () => {
     await expect(page.getByRole("button", { name: "Reset the map" })).toHaveCount(0); // phones only
     // Only photos that would cover each other start as a bubble: Iceland's
     // three, and Tokyo with Kyoto. Sapporo, further north, shows on its own.
-    const iceland = page.getByRole("button", { name: "3 photos here, zoom in" });
+    const iceland = page.getByRole("button", { name: "3 photos here" });
     await expect(iceland).toHaveCount(1);
     await expect(page.getByRole("button", { name: "Open Sapporo Snow" })).toBeVisible();
     await iceland.click();
@@ -1552,67 +1578,108 @@ test.describe("photos, collections and your account", () => {
     let pin = await pointAtTableMountain();
     await expect(pin).toContainText("Canon EOS R50");
     await expect(pin).toContainText("ƒ/8");
-    await expect(pin).not.toContainText("2026"); // the date isn't on the card by default
+    // When it was taken always shows (in the viewer's language).
+    await expect(pin).toContainText("2026");
 
     await page.goto("/settings#map");
     const map = page.locator("#map");
+    await expect(map.getByRole("button", { name: "Date taken" })).toHaveCount(0); // always on, so no switch
     await map.getByRole("button", { name: "Camera & lens" }).click();
-    await map.getByRole("button", { name: "Date taken" }).click();
-    await expect(map.getByRole("button", { name: "Date taken" })).toHaveAttribute("aria-pressed", "true");
-    await expect(map.getByRole("figure")).toContainText("2024"); // the preview card follows
+    await expect(map.getByRole("button", { name: "Camera & lens" })).toHaveAttribute("aria-pressed", "false");
+    await expect(map.getByRole("figure")).toContainText("2024"); // the preview card shows the date too
     await saved(page);
-    expect((await ownerSettings()).map_card).toEqual(["title", "place", "date", "exposure"]);
+    expect((await ownerSettings()).map_card).toEqual(["title", "exposure"]);
 
     pin = await pointAtTableMountain();
     await expect(pin).toContainText("2026");
     await expect(pin).not.toContainText("Canon EOS R50");
   });
 
-  test("a collection shows a map of only its own photos; a photo there opens in the viewer", async ({ page }) => {
+  test("a collection page shows only its photos, with no map", async ({ page }) => {
     await page.goto("/collections/lisbon");
-    const map = page.locator(".mapboxgl-map");
-    await expect(map).toHaveCount(1);
-    await expect(map.getByRole("button", { name: "Open Alfama Rooftops" })).toBeVisible();
-    // Ribeira too; Tram 28 has no location, and other collections' photos aren't here.
-    await expect(map.getByRole("button", { name: /^Open / })).toHaveCount(2);
-    await expect(map.getByRole("button", { name: /photos here/ })).toHaveCount(0);
+    await expect(page.locator("[data-image-card]")).toHaveCount(3);
+    await expect(page.locator(".mapboxgl-map")).toHaveCount(0);
+  });
+
+  test("a menu on the map chooses which collections it shows, and remembers it", async ({ page }) => {
+    await page.goto("/");
+    const menu = page.getByRole("button", { name: /^Collections on the map/ });
+    await expect(menu).toHaveAccessibleName("Collections on the map: All collections");
+    await expect(page.getByRole("button", { name: "3 photos here" })).toHaveCount(1); // Iceland
     await page.waitForTimeout(1500); // the map settles
 
-    // Pointing at a photo shows its card on the page, over the map's edge if needed.
-    await map.getByRole("button", { name: "Open Alfama Rooftops" }).hover();
-    await expect(page.locator("body > button")).toContainText("RF 50mm F1.8 STM");
+    await menu.click();
+    const list = page.getByRole("group", { name: "Collections on the map" });
+    await expect(list.getByRole("checkbox")).toHaveCount(5); // All, then Iceland, Lisbon, Tokyo, Travels
+    await list.getByRole("checkbox", { name: /Iceland/ }).uncheck();
+    await expect(page.getByRole("button", { name: "3 photos here" })).toHaveCount(0);
+    await expect(menu).toHaveAccessibleName("Collections on the map: 3 collections");
+    await list.getByRole("checkbox", { name: /Lisbon/ }).uncheck();
+    await list.getByRole("checkbox", { name: /Travels/ }).uncheck();
+    await expect(menu).toHaveAccessibleName("Collections on the map: Tokyo");
+    // Only Tokyo's photos; the map flies to them.
+    await expect.poll(() => page.locator(".mapboxgl-marker").getByRole("button", { name: /^Open (?!Sapporo Snow|Shibuya Crossing|Fushimi Inari)/ }).count()).toBe(0);
+    await expect(page.getByRole("button", { name: "Open Sapporo Snow" })).toBeVisible();
 
-    await map.getByRole("button", { name: "Open Ribeira" }).click();
-    await expect(page).toHaveURL(/\/collections\/lisbon\?photo=p02$/);
-    await expect(page.getByRole("heading", { name: "Ribeira" })).toBeVisible();
+    // Remembered on this device.
+    await page.reload();
+    await expect(menu).toHaveAccessibleName("Collections on the map: Tokyo");
+    await menu.click();
+    await list.getByRole("checkbox", { name: "All collections" }).check();
+    await expect(menu).toHaveAccessibleName("Collections on the map: All collections");
+    await expect(page.getByRole("button", { name: "3 photos here" })).toHaveCount(1);
     await page.keyboard.press("Escape");
-    await expect(page).toHaveURL(/\/collections\/lisbon$/);
+    await expect(list).toHaveCount(0);
+  });
 
-    // Searching narrows the map too.
-    await page.getByLabel("Search this collection").fill("Ribeira");
-    await expect(map.getByRole("button", { name: /^Open / })).toHaveCount(1);
+  test("photos taken at one spot open one at a time from their number, with arrows between them", async ({ page }) => {
+    // Three more photos at Table Mountain (one about 20 m away).
+    const spot = (id: string, title: string, taken: string, lat = -33.9628, lng = 18.4098) => ({
+      id, user_id: OWNER.id, title, description: "", file_name: "land-portrait.jpg", r2_key: `photos/${OWNER.id}/${id}_land-portrait.jpg`,
+      public_url: `${MOCK_SUPABASE}/images/land-portrait.jpg`, file_size: 46000, width: 400, height: 600, latitude: lat, longitude: lng,
+      collection_slug: "travels", camera: null, lens: null, aperture: null, shutter_speed: null, iso: null, taken_at: taken, created_at: "2026-05-07T10:00:00Z",
+    });
+    await seedRows("photos", [
+      spot("p20", "Cable car", "2026-05-05T09:00:00Z"),
+      spot("p21", "Summit at dusk", "2026-05-05T19:00:00Z"),
+      spot("p22", "Lion's Head view", "2026-05-05T12:00:00Z", -33.9629, 18.4100),
+    ]);
+    await page.goto("/");
+    const group = page.getByRole("button", { name: "4 photos here" });
+    await expect(group).toBeVisible();
+    await page.waitForTimeout(1500); // the map settles
+    await group.click();
+
+    const carousel = page.getByRole("group", { name: "4 photos taken here" });
+    await expect(carousel).toBeVisible();
+    // In the order they were taken: Cable car (9:00), Lion's Head (12:00), Table Mountain (15:00), Summit (19:00).
+    await expect(carousel.getByRole("button", { name: "Open Cable car" })).toBeVisible();
+    await expect(carousel).toContainText("1 / 4");
+    await carousel.getByRole("button", { name: "Next photo" }).click();
+    await expect(carousel.getByRole("button", { name: "Open Lion's Head view" })).toBeVisible();
+    await page.keyboard.press("ArrowRight");
+    await expect(carousel).toContainText("3 / 4");
+    await carousel.getByRole("button", { name: "Previous photo" }).click();
+    await carousel.getByRole("button", { name: "Previous photo" }).click();
+    await carousel.getByRole("button", { name: "Previous photo" }).click(); // round to the last
+    await expect(carousel.getByRole("button", { name: "Open Summit at dusk" })).toBeVisible();
+    await expect(carousel).toContainText("4 / 4");
+    await page.keyboard.press("Escape");
+    await expect(carousel).toHaveCount(0);
+
+    // The group's number opens it again; a photo on it opens in its collection.
+    await group.click();
+    await carousel.getByRole("button", { name: "Open Cable car" }).click();
+    await expect(page).toHaveURL(/\/collections\/travels\?photo=p20$/);
+    await expect(page.getByRole("heading", { name: "Cable car" })).toBeVisible();
   });
 
   test("on touch screens the first tap on a map photo shows its card, the next one opens it", async ({ browser, baseURL }) => {
     const context = await browser.newContext(PHONE);
     await loginAs(context, baseURL!);
     const page = await context.newPage();
-    await page.goto("/collections/tokyo");
-    const map = page.locator(".mapboxgl-map");
-    const pin = map.getByRole("button", { name: "Open Sapporo Snow" });
-    await expect(pin).toBeVisible();
-    await page.waitForTimeout(1500);
-    await pin.tap();
-    const card = page.locator("body > button");
-    await expect(card).toContainText("Sapporo Snow");
-    await expect(page).toHaveURL(/\/collections\/tokyo$/); // not opened yet
-    await pin.tap();
-    await expect(page).toHaveURL(/\/collections\/tokyo\?photo=p09$/);
-    await expect(page.getByRole("heading", { name: "Sapporo Snow" })).toBeVisible();
-
-    // The big map: tapping the card itself opens the photo too.
     await page.goto("/");
-    const bubble = page.getByRole("button", { name: "3 photos here, zoom in" }).first();
+    const bubble = page.getByRole("button", { name: "3 photos here" }).first();
     await expect(bubble).toBeVisible();
     await page.waitForTimeout(2000);
     const anyPin = page.locator(".mapboxgl-marker").getByRole("button", { name: /^Open / }).first();
@@ -1620,8 +1687,8 @@ test.describe("photos, collections and your account", () => {
     const name = (await anyPin.getAttribute("aria-label"))!.replace(/^Open /, "");
     await anyPin.tap();
     await expect(anyPin).toContainText(name); // the card, inside the photo's button
-    await expect(page).toHaveURL(/\/$/);
-    await anyPin.locator("span").last().tap(); // the card
+    await expect(page).toHaveURL(/\/$/); // not opened yet
+    await anyPin.locator("span").last().tap(); // tapping the card opens the photo
     await expect(page).toHaveURL(/\/collections\/[a-z-]+\?photo=p\d+$/);
     await context.close();
   });
@@ -1642,7 +1709,7 @@ test.describe("photos, collections and your account", () => {
     await expect(page.locator(".mapboxgl-marker").first()).toBeVisible();
     await page.waitForTimeout(2000);
     // Groups on the near side of the globe (Mapbox fades out the far side's).
-    const groups = page.locator('.mapboxgl-marker[style*="opacity: 1"]').getByRole("button", { name: /photos here, zoom in/ });
+    const groups = page.locator('.mapboxgl-marker[style*="opacity: 1"]').getByRole("button", { name: /photos here/ });
     const before = await groups.count();
     expect(before).toBeGreaterThan(0);
     await groups.first().tap({ timeout: 5000 }); // zooms in to that group

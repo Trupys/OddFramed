@@ -46,12 +46,17 @@ export default async function Home({ searchParams }: { searchParams: Promise<{ a
     );
   }
 
-  const [{ images }, settings] = await Promise.all([getGalleryData(user.id), getUserSettings(user.id)]);
+  const [{ images, collections }, settings] = await Promise.all([getGalleryData(user.id), getUserSettings(user.id)]);
   const placed = images.filter((image) => image.location).length;
+  // The collections with photos on the map, for the map's menu.
+  const mapCollections = collections
+    .map((c) => ({ slug: c.slug, title: c.title, count: c.images.filter((image) => image.location).length }))
+    .filter((c) => c.count > 0)
+    .sort((a, b) => a.title.localeCompare(b.title));
 
   return (
     <div className="relative">
-      <GlobeMap images={images} cardFields={settings.mapCard} pinSize={settings.mapPinSize} />
+      <GlobeMap images={images} collections={mapCollections} cardFields={settings.mapCard} pinSize={settings.mapPinSize} />
       {placed === 0 && <MapEmptyHint hasPhotos={images.length > 0} />}
     </div>
   );

@@ -41,7 +41,7 @@ export const PREVIEW_PHOTOS: { id: string; country: string; x: string; y: string
 ];
 
 /** What the small card on phones shows. */
-const PHONE_CARD: MapCardField[] = ["title", "place"];
+const PHONE_CARD: MapCardField[] = ["title"];
 
 /** Made-up groups of photos (Paris, Amsterdam, Copenhagen, Prague), drawn like the map's own bubbles. */
 const CLUSTERS = [

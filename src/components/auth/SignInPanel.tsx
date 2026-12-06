@@ -59,7 +59,7 @@ export function SignInPanel({
     if (url.searchParams.has("auth_error") || url.searchParams.has("next")) {
       url.searchParams.delete("auth_error");
       url.searchParams.delete("next");
-      window.history.replaceState(window.history.state, "", url.pathname + url.search + url.hash);
+      window.history.replaceState(null, "", url.pathname + url.search + url.hash);
     }
   }, [next]);
 

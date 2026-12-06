@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useImperativeHandle, useMemo, useState, useSyncExternalStore, type Ref } from "react";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { ImageCard } from "./ImageCard";
 import { ViewerModal } from "../viewer/ViewerModal";
 import { CollectionOption, ImageData } from "@/types";
@@ -37,22 +37,19 @@ function toColumns(images: ImageData[], count: number) {
   return columns.map((col) => col.items);
 }
 
-/** Lets the page open a photo in the viewer (e.g. from the collection's map). */
-export type GalleryHandle = { open: (id: string) => void };
-
 export function Gallery({
   images,
   collections,
   gear,
-  ref,
 }: {
   images: ImageData[];
   collections: CollectionOption[];
   /** Camera bag from Settings, for the photo editor. */
   gear?: { cameras: string[]; lenses: string[] };
-  ref?: Ref<GalleryHandle>;
 }) {
-  const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
+  // The open photo, by id: its place in the list can change while it's open
+  // (an edited date re-sorts the photos).
+  const [selectedId, setSelectedId] = useState<string | null>(null);
   // null while rendering on the server (screen width unknown).
   const columns = useSyncExternalStore(subscribeToWidth, columnCount, () => null);
   const layout = useMemo(() => (columns ? toColumns(images, columns) : null), [images, columns]);
@@ -77,7 +74,7 @@ export function Gallery({
     const open = url.searchParams.has("photo");
     const timer = setTimeout(() => {
       document.getElementById(images[index].id)?.scrollIntoView({ behavior: "smooth", block: "center" });
-      if (open) setSelectedIndex(index);
+      if (open) setSelectedId(images[index].id);
     }, 100);
     return () => clearTimeout(timer);
     // Run once the columns exist; later changes come from clicks and history.
@@ -87,15 +84,16 @@ export function Gallery({
   useEffect(() => {
     const onPop = () => {
       const index = indexOf(new URL(window.location.href).searchParams.get("photo"));
-      setSelectedIndex(index >= 0 ? index : null);
+      setSelectedId(index >= 0 ? images[index].id : null);
     };
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
-  }, [indexOf]);
+  }, [indexOf, images]);
 
-  // A photo can disappear after an edit (moved to another collection) or a
-  // delete; never point the viewer past the end of the list.
-  const current = selectedIndex !== null && selectedIndex < images.length ? images[selectedIndex] : null;
+  // A photo can disappear after a delete (or a move to another collection):
+  // then the viewer closes.
+  const selectedIndex = indexOf(selectedId);
+  const current = selectedIndex >= 0 ? images[selectedIndex] : null;
 
   const photoUrl = (id: string | null) => {
     const url = new URL(window.location.href);
@@ -105,35 +103,32 @@ export function Gallery({
     return url.toString();
   };
 
+  // History entries get only our own state: Next.js adds its own and then
+  // keeps the new address (copying its state in would make it ignore the
+  // change, and its next refresh would put the old address back).
   const openModal = (index: number) => {
-    setSelectedIndex(index);
-    window.history.pushState({ ...window.history.state, oddframedViewer: true }, "", photoUrl(images[index].id));
+    setSelectedId(images[index].id);
+    window.history.pushState({ oddframedViewer: true }, "", photoUrl(images[index].id));
   };
-  useImperativeHandle(ref, () => ({
-    open: (id: string) => {
-      const index = indexOf(id);
-      if (index >= 0) openModal(index);
-    },
-  }));
   const closeModal = () => {
     // Opened by a click here: step back, so Back/Forward stay natural.
     if (window.history.state?.oddframedViewer) window.history.back();
     else {
-      setSelectedIndex(null);
-      window.history.replaceState(window.history.state, "", photoUrl(null));
+      setSelectedId(null);
+      window.history.replaceState({ oddframedViewer: window.history.state?.oddframedViewer }, "", photoUrl(null));
     }
   };
   const show = (index: number) => {
-    setSelectedIndex(index);
-    window.history.replaceState(window.history.state, "", photoUrl(images[index].id));
+    setSelectedId(images[index].id);
+    window.history.replaceState({ oddframedViewer: window.history.state?.oddframedViewer }, "", photoUrl(images[index].id));
   };
 
   const nextImage = () => {
-    if (selectedIndex !== null && images.length > 0) show((selectedIndex + 1) % images.length);
+    if (selectedIndex >= 0 && images.length > 0) show((selectedIndex + 1) % images.length);
   };
 
   const prevImage = () => {
-    if (selectedIndex !== null && images.length > 0) show((selectedIndex - 1 + images.length) % images.length);
+    if (selectedIndex >= 0 && images.length > 0) show((selectedIndex - 1 + images.length) % images.length);
   };
 
   return (
@@ -176,7 +171,7 @@ export function Gallery({
         isOpen={current !== null}
         collections={collections}
         gear={gear}
-        position={current && selectedIndex !== null ? { index: selectedIndex, total: images.length } : undefined}
+        position={current ? { index: selectedIndex, total: images.length } : undefined}
         onClose={closeModal}
         onNext={nextImage}
         onPrev={prevImage}

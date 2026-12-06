@@ -99,7 +99,7 @@ export function SectionNav() {
     event.preventDefault();
     const smooth = !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     target.scrollIntoView({ behavior: smooth ? "smooth" : "auto", block: "start" });
-    window.history.replaceState(window.history.state, "", `#${id}`);
+    window.history.replaceState(null, "", `#${id}`);
   };
 
   const link = (id: string, label: string, index: number) => ({

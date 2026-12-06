@@ -49,8 +49,8 @@ export default function AboutPage() {
           title: "Collections",
           body: (
             <p>
-              Sort your photos into collections for trips, places or projects. Each collection has its own small map, and
-              you can rename collections, sort photos by date and move photos between them at any time.
+              Sort your photos into collections for trips, places or projects, and choose which ones the map shows. You
+              can rename collections, sort photos by date and move photos between them at any time.
             </p>
           ),
         },

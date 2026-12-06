@@ -58,7 +58,6 @@ export default async function CollectionDetailPage({ params, searchParams }: Col
           sort={sortBy}
           collections={toCollectionOptions(collections)}
           gear={{ cameras: settings.cameras, lenses: settings.lenses }}
-          map={{ cardFields: settings.mapCard, pinSize: settings.mapPinSize }}
         />
       </div>
     </div>
