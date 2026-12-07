@@ -749,33 +749,85 @@ test.describe("signed in", () => {
     await expect(page.getByText("Drop photos here")).toBeVisible();
   });
 
-  test("the free plan's photo limit blocks uploads and offers an upgrade", async ({ page }) => {
-    await seedRows(
+  /** Fills the owner's account (11 photos in the fixtures) up to `total` photos. */
+  const fillTo = (total: number, from = 0) =>
+    seedRows(
       "photos",
-      Array.from({ length: 24 }, (_, i) => ({
-        id: `fill-${i}`,
-        user_id: OWNER.id,
-        title: `Filler ${i}`,
-        file_name: "f.jpg",
-        file_size: 1000,
-        r2_key: `photos/${OWNER.id}/fill-${i}.jpg`,
-        public_url: "http://127.0.0.1:54329/images/arch-landscape.jpg",
-        collection_slug: "lisbon",
-        created_at: "2026-01-01T00:00:00Z",
-      })),
+      Array.from({ length: total - 11 - from }, (_, n) => {
+        const i = from + n;
+        return {
+          id: `fill-${i}`,
+          user_id: OWNER.id,
+          title: `Filler ${i}`,
+          file_name: "f.jpg",
+          file_size: 1000,
+          r2_key: `photos/${OWNER.id}/fill-${i}.jpg`,
+          public_url: "http://127.0.0.1:54329/images/arch-landscape.jpg",
+          collection_slug: "lisbon",
+          created_at: "2026-01-01T00:00:00Z",
+        };
+      }),
     );
+
+  test("the free plan's photo limit blocks uploads and offers an upgrade", async ({ page }) => {
+    await fillTo(34);
     await page.goto("/collections");
     await openProfileMenu(page);
-    await expect(page.getByText("35 / 35 photos")).toBeVisible();
+    await expect(page.getByText("34 / 35 photos")).toBeVisible();
     await page.keyboard.press("Escape");
     await page.getByRole("button", { name: "Upload photos" }).click();
     await page.locator('input[type="file"]').setInputFiles(path.join(IMAGES, "exif-paris.jpg"));
+    // Meanwhile the last free spot is taken (another device): the server still says no.
+    await fillTo(35, 34 - 11);
     await page.getByRole("button", { name: /Upload All/ }).click();
 
     await expect(page.getByText(/limit is 35 photos/)).toBeVisible({ timeout: 15_000 });
     await expect(page.getByRole("button", { name: "Upgrade" }).last()).toBeVisible();
     expect(await ownerPhotos()).toHaveLength(35);
     expect((await mockState()).objects).toHaveLength(0); // nothing was stored
+  });
+
+  test("only as many photos as the plan has room for can be added", async ({ page }) => {
+    await fillTo(33);
+    const asked: string[] = [];
+    page.on("dialog", async (dialog) => {
+      asked.push(dialog.message());
+      await dialog.dismiss();
+    });
+    await page.goto("/collections");
+    await page.getByRole("button", { name: "Upload photos" }).click();
+    await page.locator('input[type="file"]').setInputFiles(["exif-paris.jpg", "arch-landscape.jpg", "land-portrait.jpg"].map((f) => path.join(IMAGES, f)));
+    await expect.poll(() => asked.join()).toContain("The Free plan has room for 2 more photos, so only the first 2 of the 3 you chose were added.");
+    await expect(page.getByRole("button", { name: /^Remove / })).toHaveCount(2, { timeout: 15_000 });
+    await expect(page.getByText("2 photos", { exact: true })).toBeVisible();
+
+    // Full now: "Add more" says so instead of opening the picker, and can show the plans.
+    page.removeAllListeners("dialog");
+    page.once("dialog", async (dialog) => {
+      asked.push(dialog.message());
+      await dialog.accept();
+    });
+    await page.getByRole("button", { name: "Add more photos" }).click();
+    await expect.poll(() => asked.at(-1)).toContain("These photos fill the Free plan's 35 photos.");
+    await expect(page.getByText(/Pro and Ultra are coming soon/)).toBeVisible();
+  });
+
+  test("a full plan's upload window says so instead of opening the photo picker", async ({ page }) => {
+    await fillTo(35);
+    await page.goto("/collections");
+    await page.getByRole("button", { name: "Upload photos" }).click();
+    let asked = "";
+    page.once("dialog", async (dialog) => {
+      asked = dialog.message();
+      await dialog.dismiss();
+    });
+    const picker = page.waitForEvent("filechooser", { timeout: 2_000 }).then(() => true, () => false);
+    await page.getByRole("button", { name: "Choose photos to upload" }).click();
+    await expect.poll(() => asked).toContain("You've used all 35 photos on the Free plan.");
+    expect(await picker).toBe(false);
+    // Photos dropped or chosen anyway are not added.
+    await page.locator('input[type="file"]').setInputFiles(path.join(IMAGES, "exif-paris.jpg"));
+    await expect(page.getByRole("button", { name: /^Remove / })).toHaveCount(0);
   });
 
   test("paid plans say Coming soon until payments are set up", async ({ page }) => {

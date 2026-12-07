@@ -24,6 +24,7 @@ import { applyMapLook, mapStyle, type MapView } from '@/lib/map-style';
 import { MapViewSwitch } from '@/components/map/MapViewToggle';
 import { Switch } from '@/components/ui/Switch';
 import { CollectionPicker } from '@/components/upload/CollectionPicker';
+import { PLANS } from '@/lib/plans';
 
 type UploadModalProps = {
   isOpen: boolean;
@@ -38,6 +39,8 @@ type UploadModalProps = {
   stripLocation?: boolean;
   /** Titles of the user's collections, offered as suggestions. */
   collectionTitles?: string[];
+  /** The plan's photo limit and how many more photos fit, when the window opened. */
+  planLimit?: { plan: string; photoLimit: number; photosLeft: number };
 };
 
 // "image/*" lets phones offer their photo library (iPhones then hand over
@@ -110,7 +113,7 @@ type UploadItem = {
   place?: string;
 };
 
-export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, paymentsEnabled = false, stripLocation = true, collectionTitles = [] }: UploadModalProps) {
+export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, paymentsEnabled = false, stripLocation = true, collectionTitles = [], planLimit }: UploadModalProps) {
   const mounted = useIsClient();
   const [items, setItems] = useState<UploadItem[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -166,6 +169,24 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
     };
   }, []);
 
+  /** Photos the plan had room for when this window opened; the photos in it count against that. */
+  const [roomAtOpen] = useState(planLimit?.photosLeft ?? Infinity);
+  const planName = PLANS.find((p) => p.id === planLimit?.plan.toLowerCase())?.name ?? "current";
+  const roomLeft = () => roomAtOpen - items.length - preparing;
+  const planFullMessage = () =>
+    items.length + preparing > 0
+      ? `These photos fill the ${planName} plan's ${planLimit?.photoLimit} photos.`
+      : `You've used all ${planLimit?.photoLimit} photos on the ${planName} plan.`;
+  const askAboutPlans = (message: string) => {
+    if (window.confirm(`${message}\n\nSee the plans with room for more?`)) setIsPricingModalOpen(true);
+  };
+
+  /** The photo picker, unless the plan has no room left. */
+  const openPicker = () => {
+    if (roomLeft() <= 0) askAboutPlans(planFullMessage());
+    else fileInputRef.current?.click();
+  };
+
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files.length > 0) {
       addFiles(Array.from(e.target.files));
@@ -181,7 +202,18 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
       );
     }
 
-    const accepted = files.filter(isAcceptedFile);
+    // Only as many as the plan has room for (the photo picker can't be told a
+    // maximum). Extra photos aren't read at all.
+    const photos = files.filter(isAcceptedFile);
+    const room = Math.max(0, roomLeft());
+    const accepted = photos.slice(0, room);
+    if (photos.length > room) {
+      askAboutPlans(
+        room === 0
+          ? planFullMessage()
+          : `The ${planName} plan has room for ${room} more photo${room === 1 ? "" : "s"}, so only the first ${room} of the ${photos.length} you chose ${room === 1 ? "was" : "were"} added.`,
+      );
+    }
     const failed: string[] = [];
     setPreparing((n) => n + accepted.length);
 
@@ -197,12 +229,6 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
         const prepared = await preparePhoto(file, bytes, { orientation: meta.orientation, tags: meta.tags, keepLocation: !stripLocation });
         meta.width = prepared.width;
         meta.height = prepared.height;
-        if (stripLocation) {
-          // The location is saved with the photo for the map, but the file
-          // anyone can download no longer reveals it.
-          const cleaned = removeLocation(new Uint8Array(await prepared.file.arrayBuffer()));
-          prepared.file = new File([cleaned as BlobPart], prepared.file.name, { type: prepared.file.type });
-        }
 
         const thumb = await makeThumbnail(prepared.file).catch(() => null);
         const url = URL.createObjectURL(thumb ?? prepared.file);
@@ -374,6 +400,18 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
     return false;
   };
 
+  /**
+   * The file as uploaded. The location is saved with the photo for the map,
+   * but the file anyone can download no longer reveals it. Done here, one
+   * photo at a time, rather than when photos are added: a cleaned copy lives
+   * in memory, and 35 of them at once was too much for phones.
+   */
+  const fileToSend = async (file: File): Promise<File> => {
+    if (!stripLocation) return file;
+    const cleaned = removeLocation(new Uint8Array(await file.arrayBuffer()));
+    return new File([cleaned as BlobPart], file.name, { type: file.type });
+  };
+
   const uploadSingleItem = async (original: UploadItem): Promise<boolean> => {
     updateItem(original.id, 'status', 'uploading');
     updateItem(original.id, 'errorMessage', undefined);
@@ -381,7 +419,15 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
     // A place name for the photo's location ("Glenfinnan, United Kingdom").
     const where = original.coordinates;
     const place = where ? await placeName(where.lat, where.lng) : undefined;
-    const item: UploadItem = { ...original, place };
+    let file: File;
+    try {
+      file = await fileToSend(original.file);
+    } catch (error) {
+      console.warn(`Could not remove the location from ${original.file.name}:`, error);
+      fail(original, "This photo couldn't be prepared for upload. Remove it and add it again.");
+      return false;
+    }
+    const item: UploadItem = { ...original, place, file };
     return new Promise((resolve) => {
       updateItem(item.id, 'progress', 10);
       const coords = item.coordinates;
@@ -709,11 +755,11 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
                 className={`flex-1 flex flex-col items-center justify-center text-center gap-1 px-6 py-10 sm:py-14 [@media(max-height:560px)]:py-5 rounded-xl border-2 border-dashed transition-colors cursor-pointer outline-none focus-visible:border-foreground/50 ${
                   isDragging ? 'border-foreground/60 bg-muted/50' : 'border-border hover:border-foreground/30'
                 }`}
-                onClick={() => fileInputRef.current?.click()}
+                onClick={() => openPicker()}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' || e.key === ' ') {
                     e.preventDefault();
-                    fileInputRef.current?.click();
+                    openPicker();
                   }
                 }}
                 onDragOver={handleDragOver}
@@ -1135,14 +1181,14 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
                   <div className="aspect-square" aria-hidden />
                 ) : (
                   <div 
-                    onClick={() => fileInputRef.current?.click()}
+                    onClick={() => openPicker()}
                     role="button"
                     tabIndex={0}
                     aria-label="Add more photos"
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' || e.key === ' ') {
                         e.preventDefault();
-                        fileInputRef.current?.click();
+                        openPicker();
                       }
                     }}
                     className="aspect-square rounded-md border border-dashed border-border flex flex-col items-center justify-center gap-1 text-muted-foreground hover:text-foreground hover:border-foreground/40 transition-colors cursor-pointer"

@@ -270,6 +270,7 @@ export function Header({ user, collectionTitles, paymentsEnabled, defaultCollect
                     stripLocation={stripLocation}
                     collectionTitles={Object.values(collectionTitles)}
                     paymentsEnabled={paymentsEnabled}
+                    planLimit={{ plan: userStats.plan, photoLimit, photosLeft: Math.max(0, photoLimit - userStats.photoCount) }}
                   />
                 )}
 

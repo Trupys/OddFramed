@@ -140,13 +140,35 @@ export async function readPhotoMetadata(file: File, bytes?: Uint8Array): Promise
         const ev = Math.round(tags.ExposureCompensation * 10) / 10;
         result.exposureBias = `${ev > 0 ? "+" : ""}${ev} EV`;
       }
-      result.tags = tags;
+      result.tags = cameraTagsOnly(tags);
     }
   } catch (error) {
     console.warn("Could not read photo metadata:", error);
   }
 
   return result;
+}
+
+const CAMERA_TAG_KEYS = [
+  "latitude", "longitude", "DateTimeOriginal", "CreateDate", "Make", "Model", "LensModel",
+  "FNumber", "ExposureTime", "ISO", "Orientation", "FocalLength", "ExposureCompensation",
+] as const satisfies readonly (keyof CameraTags)[];
+
+/**
+ * Only the plain values kept with a staged photo. exifr returns some tags
+ * (MakerNote, GPSAltitudeRef, ComponentsConfiguration…) as small views onto
+ * the whole file: keeping them kept every original file in memory, and phones
+ * ran out of memory after 20–30 photos.
+ */
+function cameraTagsOnly(tags: CameraTags): CameraTags {
+  const out: Record<string, unknown> = {};
+  for (const key of CAMERA_TAG_KEYS) {
+    const raw: unknown = tags[key];
+    // Some cameras store ISO as a list: its first value is the ISO.
+    const value = Array.isArray(raw) ? raw[0] : raw;
+    if (typeof value === "string" || typeof value === "number" || value instanceof Date) out[key] = value;
+  }
+  return out as CameraTags;
 }
 
 function isFiniteNumber(value: unknown): value is number {
