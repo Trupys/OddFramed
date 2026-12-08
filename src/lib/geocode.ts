@@ -7,7 +7,8 @@ const cache = new Map<string, Promise<string | undefined>>();
 export function placeName(lat: number, lng: number): Promise<string | undefined> {
   const token = process.env.NEXT_PUBLIC_MAPBOX_TOKEN;
   if (!token || !Number.isFinite(lat) || !Number.isFinite(lng)) return Promise.resolve(undefined);
-  const key = `${lat.toFixed(4)},${lng.toFixed(4)}`;
+  // Photos within about 100 m share a lookup: the name is a town or city.
+  const key = `${lat.toFixed(3)},${lng.toFixed(3)}`;
   let pending = cache.get(key);
   if (!pending) {
     pending = lookup(lat, lng, token);

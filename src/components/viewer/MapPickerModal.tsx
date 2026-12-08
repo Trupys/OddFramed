@@ -111,6 +111,7 @@ export function MapPickerModal({
             ref={mapRef}
             {...viewState}
             onMove={evt => setViewState(evt.viewState)}
+            reuseMaps
             mapStyle={mapStyle(view, isDark)}
             styleDiffing={false}
             mapboxAccessToken={process.env.NEXT_PUBLIC_MAPBOX_TOKEN}
@@ -120,7 +121,11 @@ export function MapPickerModal({
               const map = mapRef.current?.getMap();
               if (map) applyMapLook(map, isDark);
             }}
-            onLoad={(e) => applyMapLook(e.target, isDark)}
+            onLoad={(e) => {
+              // A reused map may come from the globe, which turns keyboard rotation off.
+              e.target.keyboard.enableRotation();
+              applyMapLook(e.target, isDark);
+            }}
           />
 
           {/* Center Target Marker Pin */}

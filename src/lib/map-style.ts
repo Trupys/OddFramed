@@ -3,12 +3,13 @@ import type { ExpressionSpecification, Map as MapboxMap, StyleSpecification } fr
 /** A map shows the site's own map, or satellite photos. */
 export type MapView = "map" | "satellite";
 
-const TOKEN = process.env.NEXT_PUBLIC_MAPBOX_TOKEN ?? "";
-
 /**
- * Satellite photos as image tiles from Mapbox's Static Tiles API. The usual
- * mapbox://mapbox.satellite source uses the Raster Tiles API, which this
- * Mapbox account can't use (every tile is refused with "Too Many Requests").
+ * Keeping Mapbox costs down: every map created (`new Map`) is a billable map
+ * load; switching its style (map/satellite, light/dark) and the tiles it draws
+ * from mapbox:// sources are included in that load. So the maps reuse one
+ * another (`reuseMaps` on every <Map>), and satellite photos come from the
+ * mapbox.satellite tileset inside the map, never from a separately billed
+ * tile API.
  */
 const NAME: ExpressionSpecification = ["coalesce", ["get", "name_en"], ["get", "name"]];
 /** White names with a soft dark edge, readable on any photo. */
@@ -20,9 +21,9 @@ const SATELLITE: StyleSpecification = {
   sources: {
     satellite: {
       type: "raster",
-      tiles: [`https://api.mapbox.com/styles/v1/mapbox/satellite-v9/tiles/512/{z}/{x}/{y}@2x?access_token=${TOKEN}`],
-      tileSize: 512,
-      maxzoom: 22,
+      url: "mapbox://mapbox.satellite",
+      // As in Mapbox's own satellite style.
+      tileSize: 256,
       attribution:
         '© <a href="https://www.mapbox.com/about/maps/" target="_blank">Mapbox</a> © <a href="https://www.openstreetmap.org/copyright/" target="_blank">OpenStreetMap</a> © Maxar',
     },

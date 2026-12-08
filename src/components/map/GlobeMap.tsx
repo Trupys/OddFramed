@@ -290,6 +290,9 @@ export const GlobeMap = ({ images, collections, cardFields, pinSize }: GlobeMapP
     <div className="relative w-full overflow-hidden h-(--stage-h) bg-background">
       {isClient && <Map
         {...viewState}
+        // Keeps the map when leaving the page and uses it again on return:
+        // every new map is a billable Mapbox map load (see lib/map-style.ts).
+        reuseMaps
         styleDiffing={false}
         onMove={handleMove}
         onResize={(e) => updateBounds(e.target)}

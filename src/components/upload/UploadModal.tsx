@@ -1077,6 +1077,7 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
                           }
                           placeSelected(selectedItem.id, lat, lng);
                         }}
+                        reuseMaps
                         mapStyle={mapStyle(mapView, isDark)}
                         styleDiffing={false}
                         mapboxAccessToken={process.env.NEXT_PUBLIC_MAPBOX_TOKEN}
@@ -1086,7 +1087,11 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
                           const map = miniMapRef.current?.getMap();
                           if (map) applyMapLook(map, isDark);
                         }}
-                        onLoad={(e) => applyMapLook(e.target, isDark)}
+                        onLoad={(e) => {
+                          // A reused map may come from the globe, which turns keyboard rotation off.
+                          e.target.keyboard.enableRotation();
+                          applyMapLook(e.target, isDark);
+                        }}
                       />
                       
                       {/* Fixed Center Pin Overlay */}

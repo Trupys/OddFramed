@@ -1,6 +1,7 @@
 import path from "node:path";
 import { readFileSync } from "node:fs";
-import { test, expect, type APIRequestContext, type Page } from "@playwright/test";
+import type { APIRequestContext, Page } from "@playwright/test";
+import { newContext, test, expect } from "../test";
 import Stripe from "stripe";
 import exifr from "exifr";
 import {
@@ -107,7 +108,7 @@ test.describe("signed out", () => {
   });
 
   test("sign-in on a phone: just the preview under the form, and every preview photo can be tapped", async ({ browser, baseURL }) => {
-    const context = await browser.newContext(PHONE);
+    const context = await newContext(browser, PHONE);
     const page = await context.newPage();
     await page.goto(baseURL!);
     await expect(page.getByText("Every photo pinned on a map")).toBeHidden();
@@ -835,7 +836,7 @@ test.describe("signed in", () => {
     await expect(page.getByRole("dialog", { name: "Upload photos" })).toBeVisible();
 
     // On an iPhone, the step people miss is shown straight away.
-    const phone = await browser.newContext({
+    const phone = await newContext(browser, {
       ...PHONE,
       userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1",
     });
@@ -1102,7 +1103,7 @@ test.describe("signed in", () => {
   });
 
   test("on a phone, deleting a photo asks in a pop-up in the middle of the screen", async ({ browser, baseURL }) => {
-    const context = await browser.newContext(PHONE);
+    const context = await newContext(browser, PHONE);
     await loginAs(context, baseURL!);
     const page = await context.newPage();
     await page.goto("/collections/lisbon");
@@ -1256,7 +1257,7 @@ test.describe("header and settings", () => {
 
   test("on the smallest phones the Settings section names don't run into each other", async ({ browser, baseURL }) => {
     for (const width of [320, 340, 360, 375, 390]) {
-      const context = await browser.newContext({ viewport: { width, height: 700 }, hasTouch: true, isMobile: true });
+      const context = await newContext(browser, { viewport: { width, height: 700 }, hasTouch: true, isMobile: true });
       await loginAs(context, baseURL!);
       const page = await context.newPage();
       await page.goto("/settings");
@@ -1278,7 +1279,7 @@ test.describe("header and settings", () => {
   });
 
   test("on phones the Settings sections stay at the top of the screen while scrolling", async ({ browser, baseURL }) => {
-    const context = await browser.newContext(PHONE);
+    const context = await newContext(browser, PHONE);
     await loginAs(context, baseURL!);
     const page = await context.newPage();
     await page.goto("/settings");
@@ -2129,7 +2130,7 @@ test.describe("photos, collections and your account", () => {
   });
 
   test("on touch screens the first tap on a map photo shows its card, the next one opens it", async ({ browser, baseURL }) => {
-    const context = await browser.newContext(PHONE);
+    const context = await newContext(browser, PHONE);
     await loginAs(context, baseURL!);
     const page = await context.newPage();
     await page.goto("/");
@@ -2148,7 +2149,7 @@ test.describe("photos, collections and your account", () => {
   });
 
   test("on a phone, a button beside the satellite one takes the map back to the start", async ({ browser, baseURL }) => {
-    const context = await browser.newContext(PHONE);
+    const context = await newContext(browser, PHONE);
     await loginAs(context, baseURL!);
     const page = await context.newPage();
     await page.goto("/");
@@ -2217,9 +2218,9 @@ test.describe("photos, collections and your account", () => {
     await page.goto("/");
     const satellite = page.getByRole("button", { name: "Satellite view" });
     await expect(satellite).toHaveAttribute("aria-pressed", "false");
-    const tiles = page.waitForRequest(/api\.mapbox\.com\/styles\/v1\/mapbox\/satellite-v9\/tiles\/512\//);
+    const tiles = page.waitForRequest(/api\.mapbox\.com\/v4\/mapbox\.satellite\//);
     await satellite.click();
-    await tiles; // the Static Tiles API, which this Mapbox account can use
+    await tiles; // the map's own satellite tiles (included in its map load)
     await expect(satellite).toHaveAttribute("aria-pressed", "true");
     await page.reload();
     await expect(page.getByRole("button", { name: "Satellite view" })).toHaveAttribute("aria-pressed", "true");
@@ -2282,5 +2283,63 @@ test.describe("sessions", () => {
     const value = decodeURIComponent(renewed!.slice(name.length + 1).split(";")[0]);
     const session = JSON.parse(Buffer.from(value.replace(/^base64-/, ""), "base64url").toString());
     expect(session.expires_at).toBeGreaterThan(Date.now() / 1000);
+  });
+});
+
+// Every new Mapbox map is a billable map load (one request to /map-sessions/v1
+// as it starts). Within one visit the site creates a map once and reuses it.
+test.describe("Mapbox map loads", () => {
+  test.beforeEach(async ({ context, baseURL }) => {
+    await loginAs(context, baseURL!);
+  });
+
+  const loads = (requests: string[]) => requests.filter((url) => url.endsWith("/map-sessions/v1")).length;
+
+  test("a whole visit costs one map load: globe, pages, satellite, viewer map and upload map", async ({ page, mapbox }) => {
+    await page.goto("/");
+    await expect(page.locator(".mapboxgl-marker").first()).toBeVisible();
+    await expect.poll(() => loads(mapbox.requests)).toBe(1);
+
+    // Satellite on and off: a style change, not a new map. Its tiles are the map's own.
+    await page.getByRole("button", { name: "Satellite view" }).click();
+    await expect.poll(() => mapbox.requests.some((url) => url.includes("/v4/mapbox.satellite/"))).toBe(true);
+    await page.getByRole("button", { name: "Satellite view" }).click();
+
+    // To the collections and back, without reloading the page.
+    await page.getByRole("link", { name: "Collections" }).first().click();
+    await expect(page).toHaveURL(/\/collections$/);
+    await page.getByRole("link", { name: "OddFramed home" }).click();
+    await expect(page.locator(".mapboxgl-marker").first()).toBeVisible();
+
+    // A photo's small location map, for two photos in a row.
+    await page.getByRole("link", { name: "Collections" }).first().click();
+    await page.locator('a[href="/collections/lisbon"]').first().click();
+    await page.locator('[id="p01"]').click();
+    const viewer = page.getByRole("dialog");
+    await viewer.getByRole("button", { name: /, show on a map$/ }).hover();
+    await expect(viewer.locator(".mapboxgl-marker img")).toHaveCount(1);
+    await page.keyboard.press("Escape");
+    await expect(viewer).toBeHidden();
+    await page.locator('[id="p02"]').click();
+    await viewer.getByRole("button", { name: /, show on a map$/ }).hover();
+    await expect(viewer.locator(".mapboxgl-marker img")).toHaveCount(1);
+    await page.keyboard.press("Escape");
+    await expect(viewer).toBeHidden();
+
+    // Placing an upload on the map.
+    await page.getByRole("button", { name: "Upload photos" }).click();
+    await page.locator('input[type="file"]').setInputFiles([path.join(IMAGES, "arch-landscape.jpg")]);
+    await page.getByRole("button", { name: /without a location, add (it|them)/ }).click();
+    await expect(page.getByRole("dialog", { name: "Location of Arch landscape" }).locator(".mapboxgl-canvas")).toBeVisible();
+
+    expect(loads(mapbox.requests)).toBe(1);
+  });
+
+  test("a page reload is a new map load (the browser starts over)", async ({ page, mapbox }) => {
+    await page.goto("/");
+    await expect(page.locator(".mapboxgl-marker").first()).toBeVisible();
+    await page.reload();
+    await expect(page.locator(".mapboxgl-marker").first()).toBeVisible();
+    await expect.poll(() => loads(mapbox.requests)).toBe(2);
   });
 });

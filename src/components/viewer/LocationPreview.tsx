@@ -123,6 +123,7 @@ export function LocationPreview({
             <Map
               ref={mapRef}
               initialViewState={{ longitude: location.lng, latitude: location.lat, zoom: ZOOM }}
+              reuseMaps
               mapStyle={mapStyle(view, isDark)}
               styleDiffing={false}
               mapboxAccessToken={token}
@@ -133,7 +134,11 @@ export function LocationPreview({
                 const map = mapRef.current?.getMap();
                 if (map) applyMapLook(map, isDark);
               }}
-              onLoad={(e) => applyMapLook(e.target, isDark)}
+              onLoad={(e) => {
+                // A reused map may come from the globe, which turns keyboard rotation off.
+                e.target.keyboard.enableRotation();
+                applyMapLook(e.target, isDark);
+              }}
             >
               <Marker longitude={location.lng} latitude={location.lat} anchor="center">
                 <span className="block size-10 overflow-hidden rounded-lg border-2 border-white bg-muted shadow-md">
