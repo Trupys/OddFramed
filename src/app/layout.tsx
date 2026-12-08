@@ -42,6 +42,14 @@ const TAB_ICON = {
   system: "/icons/favicon.svg",
 } as const;
 
+/**
+ * Raise this whenever the logo changes. Google (and browsers) keep a site's
+ * icon by its address for weeks, so the same address kept showing the old
+ * logo in search results; a new address makes them fetch the new one.
+ */
+const ICON_VERSION = "2";
+const versioned = (url: string) => `${url}?v=${ICON_VERSION}`;
+
 // Listing the icons here replaces Next.js's app/apple-icon.png convention, so
 // the home-screen icon is listed too. The link preview picture comes from
 // app/opengraph-image.jpg.
@@ -52,10 +60,12 @@ export async function generateMetadata(): Promise<Metadata> {
     ...METADATA,
     icons: {
       icon: [
-        { url: "/favicon.ico", sizes: "48x48" },
-        { url: TAB_ICON[theme], type: "image/svg+xml" },
+        { url: versioned("/favicon.ico"), sizes: "48x48" },
+        // Google's search results use a square icon in a multiple of 48 px.
+        { url: versioned("/icons/icon-192.png"), sizes: "192x192", type: "image/png" },
+        { url: versioned(TAB_ICON[theme]), type: "image/svg+xml" },
       ],
-      apple: [{ url: "/icons/apple-touch-icon.png", sizes: "180x180" }],
+      apple: [{ url: versioned("/icons/apple-touch-icon.png"), sizes: "180x180" }],
     },
   };
 }

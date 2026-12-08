@@ -105,6 +105,16 @@ test.describe("logged in", () => {
     await expect(page).toHaveScreenshot("upload-modal.png", { stylePath: hideMap });
   });
 
+  test("upload: how to keep the location in photos", async ({ page }) => {
+    await page.goto("/collections/lisbon");
+    await settle(page);
+    await page.getByRole("button", { name: "Upload photos" }).click();
+    await page.getByRole("button", { name: "How to keep the location" }).click();
+    await expect(page.getByRole("dialog", { name: "Keep the location in your photos" })).toBeVisible();
+    await page.waitForTimeout(400);
+    await expect(page).toHaveScreenshot("upload-location-help.png", { stylePath: hideMap });
+  });
+
   test("upload: photos going into one collection, with the list of collections open", async ({ page }) => {
     await page.goto("/collections/lisbon");
     await settle(page);

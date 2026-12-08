@@ -17,7 +17,7 @@ import { cn } from '@/lib/utils';
 import { MAP_PIN_SIZES, type MapCardField, type MapPinSize } from '@/lib/settings-shared';
 import { PhotoCard, cardPhoto } from '@/components/map/PhotoCard';
 import { PhotoCarousel } from '@/components/map/PhotoCarousel';
-import { CollectionFilter, useHiddenCollections, type MapCollection } from '@/components/map/CollectionFilter';
+import { CollectionFilter, YearFilter, photoYear, useHiddenCollections, useHiddenYears, yearOptions, type MapCollection } from '@/components/map/CollectionFilter';
 import { ResetViewButton, SatelliteButton, useSavedMapView } from '@/components/map/MapViewToggle';
 
 const WORLD_BOUNDS: BBox = [-180, -85, 180, 85];
@@ -130,6 +130,19 @@ export const GlobeMap = ({ images, collections, cardFields, pinSize }: GlobeMapP
     () => (showFilter ? savedHidden.filter((slug) => collections.some((c) => c.slug === slug)) : []),
     [showFilter, savedHidden, collections],
   );
+  // The year menu: the years of the photos the collection menu shows, when
+  // the map's photos span more than one year.
+  const [savedHiddenYears, setHiddenYears] = useHiddenYears();
+  const allYears = useMemo(() => yearOptions(images.filter((img) => img.location).map((img) => img.takenAt)), [images]);
+  const showYearFilter = allYears.length > 1;
+  const hiddenYears = useMemo(
+    () => (showYearFilter ? savedHiddenYears.filter((year) => allYears.some((y) => y.key === year)) : []),
+    [showYearFilter, savedHiddenYears, allYears],
+  );
+  const years = useMemo(
+    () => yearOptions(images.filter((img) => img.location && !hidden.includes(img.collectionSlug)).map((img) => img.takenAt)),
+    [images, hidden],
+  );
   const isDark = useIsDark();
   // The map is created in the browser only, once the theme is known, so a dark
   // theme never starts with the light map and swaps.
@@ -146,10 +159,10 @@ export const GlobeMap = ({ images, collections, cardFields, pinSize }: GlobeMapP
     return () => window.removeEventListener('resize', checkMobile);
   }, []);
 
-  // Photos of the collections chosen in the menu (all of them unless some are switched off).
+  // Photos of the collections and years chosen in the menus (all of them unless some are switched off).
   const points = useMemo<PointFeature<PinProperties>[]>(() =>
     images.flatMap((img) =>
-      img.location && !hidden.includes(img.collectionSlug)
+      img.location && !hidden.includes(img.collectionSlug) && !hiddenYears.includes(photoYear(img.takenAt))
         ? [{
             type: "Feature" as const,
             properties: { cluster: false as const, image: img },
@@ -157,7 +170,7 @@ export const GlobeMap = ({ images, collections, cardFields, pinSize }: GlobeMapP
           }]
         : []
     ),
-  [images, hidden]);
+  [images, hidden, hiddenYears]);
 
   // Photos grow as the map zooms in, times the size chosen in Settings.
   const sizeScale = MAP_PIN_SIZES.find((size) => size.id === pinSize)?.scale ?? 1;
@@ -207,8 +220,8 @@ export const GlobeMap = ({ images, collections, cardFields, pinSize }: GlobeMapP
     map.flyTo({ ...photosView(map), bearing: 0, pitch: 0, essential: true });
   };
 
-  // Choosing other collections in the menu flies to the photos now shown.
-  const shownKey = hidden.join("|");
+  // Choosing other collections or years in the menus flies to the photos now shown.
+  const shownKey = `${hidden.join("|")}/${hiddenYears.join("|")}`;
   const lastShown = useRef(shownKey);
   useEffect(() => {
     if (lastShown.current === shownKey) return;
@@ -427,16 +440,31 @@ export const GlobeMap = ({ images, collections, cardFields, pinSize }: GlobeMapP
           );
         })}
       </Map>}
-      {isClient && showFilter && (
-        <CollectionFilter
-          collections={collections}
-          hidden={hidden}
-          onChange={(next) => {
-            putAway();
-            setHidden(next);
-          }}
-          className="absolute top-3 left-3 z-20"
-        />
+      {/* Side by side, or one under the other where there isn't room
+          (clear of the buttons in the top-right corner). */}
+      {isClient && (showFilter || showYearFilter) && (
+        <div className="absolute top-3 left-3 right-24 z-20 flex flex-wrap items-start gap-2 pointer-events-none *:pointer-events-auto">
+          {showFilter && (
+            <CollectionFilter
+              collections={collections}
+              hidden={hidden}
+              onChange={(next) => {
+                putAway();
+                setHidden(next);
+              }}
+            />
+          )}
+          {showYearFilter && (
+            <YearFilter
+              years={years}
+              hidden={hiddenYears}
+              onChange={(next) => {
+                putAway();
+                setHiddenYears(next);
+              }}
+            />
+          )}
+        </div>
       )}
       {isClient && <SatelliteButton view={view} onChange={setView} className="absolute top-3 right-3 z-10" />}
       {/* Zoomed far in, getting back out takes a while. */}

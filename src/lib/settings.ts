@@ -34,6 +34,8 @@ export interface SettingsRow {
   map_card?: string[] | null;
   /** Missing until the map_pin_size migration has been run. */
   map_pin_size?: string | null;
+  /** When the row last changed: saves that must not overwrite each other check it. */
+  updated_at: string;
 }
 
 /** True when the settings table doesn't exist yet (migration not run). */
@@ -114,18 +116,41 @@ export async function addGear(supabase: SupabaseClient, userId: string, gear: { 
   const camera = cleanGearName(gear.camera);
   const lens = cleanGearName(typeof gear.lens === "string" ? lensName(gear.lens) : gear.lens);
   if (!camera && !lens) return;
+  const has = (list: string[], name: string) => list.some((x) => x.toLowerCase() === name.toLowerCase());
   try {
-    const row = await getSettingsRow(supabase, userId);
-    const cameras = row?.cameras ?? [];
-    const lenses = row?.lenses ?? [];
-    const has = (list: string[], name: string) => list.some((x) => x.toLowerCase() === name.toLowerCase());
-    const newCamera = camera && !has(cameras, camera) && cameras.length < MAX_CAMERAS;
-    const newLens = lens && !has(lenses, lens) && lenses.length < MAX_LENSES;
-    if (!newCamera && !newLens) return;
-    await saveSettings(supabase, userId, {
-      ...(newCamera ? { cameras: [...cameras, camera] } : {}),
-      ...(newLens ? { lenses: [...lenses, lens] } : {}),
-    });
+    // Photos are uploaded a few at a time, so several of these can run at
+    // once. Each save only goes through if the bag hasn't changed since it was
+    // read (same updated_at); otherwise it reads again. A plain read-then-save
+    // let one upload's camera overwrite another's.
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const row = await getSettingsRow(supabase, userId);
+      const cameras = row?.cameras ?? [];
+      const lenses = row?.lenses ?? [];
+      const newCamera = camera && !has(cameras, camera) && cameras.length < MAX_CAMERAS;
+      const newLens = lens && !has(lenses, lens) && lenses.length < MAX_LENSES;
+      if (!newCamera && !newLens) return;
+      const changes = {
+        ...(newCamera ? { cameras: [...cameras, camera] } : {}),
+        ...(newLens ? { lenses: [...lenses, lens] } : {}),
+        updated_at: new Date().toISOString(),
+      };
+      if (!row) {
+        // No settings row yet: create it, unless another upload just did.
+        const { error } = await supabase.from("user_settings").insert({ user_id: userId, ...changes });
+        if (!error) return;
+        if (error.code === "23505") continue;
+        throw new Error(error.message);
+      }
+      const { data, error } = await supabase
+        .from("user_settings")
+        .update(changes)
+        .eq("user_id", userId)
+        .eq("updated_at", row.updated_at)
+        .select("user_id");
+      if (error) throw new Error(error.message);
+      if (data && data.length > 0) return;
+    }
+    console.error("Could not update the camera bag: it kept changing.");
   } catch (error) {
     console.error("Could not update the camera bag:", error);
   }

@@ -129,7 +129,7 @@ export function Header({ user, collectionTitles, paymentsEnabled, defaultCollect
     >
       <div className="container mx-auto px-4 lg:px-8 h-full">
         <div className="flex h-full items-center justify-between relative gap-3">
-          <div className="flex-none sm:flex-1 sm:min-w-0 flex justify-start z-10 relative">
+          <div className="flex-1 basis-0 sm:min-w-0 flex justify-start z-10 relative">
             {user ? (
               <div className="relative" ref={profileMenuRef}>
                 <button
@@ -290,9 +290,11 @@ export function Header({ user, collectionTitles, paymentsEnabled, defaultCollect
             )}
           </div>
 
-          {/* Title. Phones: fills the space between the side items. From sm up:
-              exactly centered, never wider than the room the side items leave. */}
-          <div className="min-w-0 flex-1 text-center z-20 sm:flex-none sm:absolute sm:left-1/2 sm:-translate-x-1/2 sm:max-w-[calc(100%-26rem)] md:max-w-[calc(100%-30rem)] xl:max-w-[calc(100%-36rem)]">
+          {/* Title. Phones: the two sides share the leftover space equally, so the
+              title sits in the middle of the screen (it only shrinks, and
+              truncates, when there is no room left). From sm up: exactly
+              centered, never wider than the room the side items leave. */}
+          <div className="min-w-0 flex-initial text-center z-20 sm:flex-none sm:absolute sm:left-1/2 sm:-translate-x-1/2 sm:max-w-[calc(100%-26rem)] md:max-w-[calc(100%-30rem)] xl:max-w-[calc(100%-36rem)]">
             {user ? (
               <Link
                 href={currentCollection ? "/collections" : "/"}
@@ -312,7 +314,7 @@ export function Header({ user, collectionTitles, paymentsEnabled, defaultCollect
             )}
           </div>
 
-          <nav className="flex-none sm:flex-1 sm:min-w-0 flex justify-end items-center gap-0.5 sm:gap-1 md:gap-2 text-xs md:text-sm font-medium tracking-widest text-muted-foreground z-10">
+          <nav className="flex-1 basis-0 sm:min-w-0 flex justify-end items-center gap-0.5 sm:gap-1 md:gap-2 text-xs md:text-sm font-medium tracking-widest text-muted-foreground z-10">
             {/* Signed out on phones: balances the logo so the title stays centered. */}
             {!user && <span className="block w-9 sm:hidden" aria-hidden />}
             {/* Upload and Collections share one look: same lettering and height,

@@ -142,8 +142,9 @@ test.describe("signed out", () => {
     expect(await (await page.request.get("/sitemap.xml")).text()).toContain("/privacy");
     expect((await page.request.get("/favicon.ico")).status()).toBe(200);
     // Icons for search results, tabs and phone home screens, all in the page.
-    for (const icon of ["/favicon.ico", "/icons/favicon.svg", "/icons/apple-touch-icon.png"]) {
-      expect(html).toContain(`href="${icon}"`);
+    // Versioned (?v=…), so a new logo replaces the one search engines and browsers kept.
+    for (const icon of ["/favicon.ico", "/icons/icon-192.png", "/icons/favicon.svg", "/icons/apple-touch-icon.png"]) {
+      expect(html).toMatch(new RegExp(`href="${icon.replace(/[.]/g, "\\.")}\\?v=\\d+"`));
       expect((await page.request.get(icon)).status()).toBe(200);
     }
     expect(html).toContain('rel="apple-touch-icon"');
@@ -507,10 +508,13 @@ test.describe("signed in", () => {
     await page.locator('input[type="file"]').setInputFiles(["exif-paris.jpg", "arch-landscape.jpg"].map((file) => path.join(IMAGES, file)));
     const dialog = page.getByRole("dialog", { name: "Upload photos" });
     await expect(dialog.locator('img[alt="Arch landscape"]')).toBeVisible({ timeout: 15_000 });
-    // The first photo is refused by the server; photo storage is slow for the rest.
-    let starts = 0;
+    // One photo is refused by the server; photo storage is slow for the rest.
+    // (Photos go up a few at a time, so it's picked by name, not by order.)
+    let refuse = true;
     await page.route("**/api/upload/presign", (route) =>
-      ++starts === 1 ? route.fulfill({ status: 403, json: { error: "Not this one." } }) : route.continue(),
+      refuse && route.request().postDataJSON()?.fileName === "exif-paris.jpg"
+        ? route.fulfill({ status: 403, json: { error: "Not this one." } })
+        : route.continue(),
     );
     await page.route(/127\.0\.0\.1:54331/, async (route) => {
       await new Promise((resolve) => setTimeout(resolve, 1500));
@@ -535,6 +539,7 @@ test.describe("signed in", () => {
     expect(photos.some((p) => p.title === "Exif paris")).toBe(false);
 
     // Trying again sends only the failed one, then the window closes.
+    refuse = false;
     await page.getByRole("button", { name: /Upload All/ }).click();
     await expect(page.getByRole("heading", { name: "Upload Photos" })).toBeHidden({ timeout: 15_000 });
     photos = await ownerPhotos();
@@ -785,6 +790,65 @@ test.describe("signed in", () => {
     await expect(page.getByRole("button", { name: "Upgrade" }).last()).toBeVisible();
     expect(await ownerPhotos()).toHaveLength(35);
     expect((await mockState()).objects).toHaveLength(0); // nothing was stored
+  });
+
+  test("the upload window explains how to keep a photo's location, for the device in use", async ({ page, browser, baseURL }) => {
+    await page.goto("/collections");
+    await page.getByRole("button", { name: "Upload photos" }).click();
+    await page.getByRole("button", { name: "How to keep the location" }).click();
+    const help = page.getByRole("dialog", { name: "Keep the location in your photos" });
+    await expect(help).toBeVisible();
+    await expect(help.getByRole("tab", { name: "Computer" })).toHaveAttribute("aria-selected", "true");
+    await help.getByRole("tab", { name: "iPhone" }).click();
+    await expect(help).toContainText("tap Options at the top of the photo picker and turn on Location");
+    await help.getByRole("button", { name: "Got it" }).click();
+    await expect(help).toHaveCount(0);
+    // The photos window is still open, with nothing added.
+    await expect(page.getByRole("button", { name: "Choose photos to upload" })).toBeVisible();
+
+    // A photo without a location points to the same help.
+    await page.locator('input[type="file"]').setInputFiles(path.join(IMAGES, "arch-landscape.jpg"));
+    await page.getByRole("button", { name: "No location? How to keep it" }).click();
+    await expect(help).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(help).toHaveCount(0);
+    await expect(page.getByRole("dialog", { name: "Upload photos" })).toBeVisible();
+
+    // On an iPhone, the step people miss is shown straight away.
+    const phone = await browser.newContext({
+      ...PHONE,
+      userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1",
+    });
+    await loginAs(phone, baseURL!);
+    const phonePage = await phone.newPage();
+    await phonePage.goto("/collections");
+    await phonePage.getByRole("button", { name: "Upload photos" }).click();
+    await expect(phonePage.getByText("iPhone: in the photo picker, tap Options at the top and turn on Location.")).toBeVisible();
+    await phonePage.getByRole("button", { name: "How to keep the location" }).click();
+    await expect(phonePage.getByRole("tab", { name: "iPhone" })).toHaveAttribute("aria-selected", "true");
+    await phone.close();
+  });
+
+  test("one upload window takes up to 500 photos at a time", async ({ page }) => {
+    test.setTimeout(180_000);
+    await setPlan(OWNER.id, "pro");
+    let message = "";
+    page.on("dialog", async (dialog) => {
+      message = dialog.message();
+      await dialog.accept();
+    });
+    await page.goto("/collections");
+    await page.getByRole("button", { name: "Upload photos" }).click();
+    const photo = readFileSync(path.join(IMAGES, "arch-landscape.jpg"));
+    await page.locator('input[type="file"]').setInputFiles(
+      Array.from({ length: 503 }, (_, i) => ({ name: `IMG_${i}.jpg`, mimeType: "image/jpeg", buffer: photo })),
+    );
+    await expect.poll(() => message).toContain("This window takes up to 500 photos at a time, so only the first 500 of the 503 you chose were added.");
+    await expect(page.getByText("500 photos", { exact: true })).toBeVisible({ timeout: 150_000 });
+    // Full: "Add more" says so instead of opening the picker.
+    message = "";
+    await page.getByRole("button", { name: "Add more photos" }).click();
+    await expect.poll(() => message).toContain("Upload these first, then add the next ones.");
   });
 
   test("only as many photos as the plan has room for can be added", async ({ page }) => {
@@ -1260,6 +1324,21 @@ test.describe("header and settings", () => {
     await saved(page);
     await expect(avatar).toHaveCount(0);
     expect((await mockState()).objects).not.toContain(`photo-storage/${key}`);
+  });
+
+  test("cameras saved at the same moment all end up in the camera bag", async ({ page }) => {
+    await page.goto("/collections");
+    // Photos are uploaded a few at a time, so their cameras arrive together.
+    const photos = [["p01", "lisbon"], ["p02", "lisbon"], ["p03", "lisbon"], ["p04", "iceland"], ["p05", "iceland"], ["p06", "iceland"]];
+    const responses = await Promise.all(
+      photos.map(([id, collectionSlug], i) =>
+        page.request.patch(`/api/photos/${id}`, { data: { title: `Photo ${i}`, collectionSlug, camera: `Test Camera ${i}`, lens: `Test Lens ${i}` } }),
+      ),
+    );
+    for (const response of responses) expect(response.status()).toBe(200);
+    const bag = await ownerSettings();
+    expect(bag.cameras).toEqual(expect.arrayContaining(photos.map((_, i) => `Test Camera ${i}`)));
+    expect(bag.lenses).toEqual(expect.arrayContaining(photos.map((_, i) => `Test Lens ${i}`)));
   });
 
   test("the camera bag is edited in Settings and offered in the photo editor", async ({ page }) => {
@@ -1940,6 +2019,51 @@ test.describe("photos, collections and your account", () => {
     await expect(page.getByRole("button", { name: "3 photos here" })).toHaveCount(1);
     await page.keyboard.press("Escape");
     await expect(list).toHaveCount(0);
+  });
+
+  test("a second menu on the map chooses which years it shows, and remembers it", async ({ page }) => {
+    const taken = (id: string, title: string, at: string, lat: number, lng: number) => ({
+      id, user_id: OWNER.id, title, description: "", file_name: "land-portrait.jpg", r2_key: `photos/${OWNER.id}/${id}_land-portrait.jpg`,
+      public_url: `${MOCK_SUPABASE}/images/land-portrait.jpg`, file_size: 46000, width: 400, height: 600, latitude: lat, longitude: lng,
+      collection_slug: "travels", camera: null, lens: null, aperture: null, shutter_speed: null, iso: null, taken_at: at, created_at: "2026-05-07T10:00:00Z",
+    });
+    await seedRows("photos", [
+      taken("y1", "Vilnius old town", "2019-06-01T12:00:00Z", 54.6872, 25.2797),
+      taken("y2", "Cairo market", "2023-03-10T12:00:00Z", 30.0444, 31.2357),
+    ]);
+    await page.goto("/");
+    const menu = page.getByRole("button", { name: /^Years on the map/ });
+    await expect(menu).toHaveAccessibleName("Years on the map: All years");
+    await expect(page.getByRole("button", { name: "Open Sapporo Snow" })).toBeVisible();
+    await page.waitForTimeout(1500); // the map settles
+
+    await menu.click();
+    const list = page.getByRole("group", { name: "Years on the map" });
+    // All, then newest first.
+    await expect(list.getByRole("checkbox")).toHaveCount(4);
+    await expect(list.locator("label")).toHaveText([/All years/, /^2026/, /^2023/, /^2019/]);
+    await list.getByRole("checkbox", { name: /^2026/ }).uncheck();
+    await expect(menu).toHaveAccessibleName("Years on the map: 2 years");
+    await expect(page.getByRole("button", { name: "Open Sapporo Snow" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Open Vilnius old town" })).toBeVisible();
+    await list.getByRole("checkbox", { name: /^2023/ }).uncheck();
+    await expect(menu).toHaveAccessibleName("Years on the map: 2019");
+    await expect(page.getByRole("button", { name: "Open Cairo market" })).toHaveCount(0);
+
+    // Remembered on this device; the collections menu still works alongside it.
+    await page.reload();
+    await expect(menu).toHaveAccessibleName("Years on the map: 2019");
+    await expect(page.getByRole("button", { name: /^Collections on the map/ })).toBeVisible();
+    await menu.click();
+    await list.getByRole("checkbox", { name: "All years" }).check();
+    await expect(menu).toHaveAccessibleName("Years on the map: All years");
+    await expect(page.getByRole("button", { name: "Open Sapporo Snow" })).toBeVisible();
+  });
+
+  test("with photos from one year only, there's no year menu", async ({ page }) => {
+    await page.goto("/");
+    await expect(page.getByRole("button", { name: /^Collections on the map/ })).toBeVisible();
+    await expect(page.getByRole("button", { name: /^Years on the map/ })).toHaveCount(0);
   });
 
   test("photos taken at one spot open one at a time from their number, with arrows between them", async ({ page }) => {

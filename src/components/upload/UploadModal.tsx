@@ -25,6 +25,7 @@ import { MapViewSwitch } from '@/components/map/MapViewToggle';
 import { Switch } from '@/components/ui/Switch';
 import { CollectionPicker } from '@/components/upload/CollectionPicker';
 import { PLANS } from '@/lib/plans';
+import { LocationHelp, QUICK_TIP, detectDevice } from '@/components/upload/LocationHelp';
 
 type UploadModalProps = {
   isOpen: boolean;
@@ -42,6 +43,16 @@ type UploadModalProps = {
   /** The plan's photo limit and how many more photos fit, when the window opened. */
   planLimit?: { plan: string; photoLimit: number; photosLeft: number };
 };
+
+/**
+ * Photos one upload window takes at a time. Each one is read, checked and
+ * given a preview before the upload can start, so a few thousand at once
+ * would mean a long wait (and a lot of memory on a phone). Bigger libraries
+ * go in rounds: the window says so.
+ */
+const MAX_AT_ONCE = 500;
+/** Photos sent at the same time: faster than one by one, gentle on slow connections. */
+const UPLOADS_AT_ONCE = 3;
 
 // "image/*" lets phones offer their photo library (iPhones then hand over
 // HEIC photos as JPEG); the extensions add RAW files from cameras.
@@ -122,6 +133,9 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
   const [isDragging, setIsDragging] = useState(false);
   const [showWarning, setShowWarning] = useState(false);
   const [showDiscardWarning, setShowDiscardWarning] = useState(false);
+  /** How to keep the location in photos (iPhone, Android, computer). */
+  const [showLocationHelp, setShowLocationHelp] = useState(false);
+  const [device] = useState(detectDevice);
   const [isCalendarOpen, setIsCalendarOpen] = useState(false);
   /**
    * idle: choosing photos and details. uploading: the progress bar shows and
@@ -181,11 +195,47 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
     if (window.confirm(`${message}\n\nSee the plans with room for more?`)) setIsPricingModalOpen(true);
   };
 
-  /** The photo picker, unless the plan has no room left. */
+  const windowRoomLeft = () => MAX_AT_ONCE - items.length - preparing;
+  const windowFullMessage = `This window takes up to ${MAX_AT_ONCE} photos at a time. Upload these first, then add the next ones.`;
+
+  /** The photo picker, unless the plan (or this window) has no room left. */
   const openPicker = () => {
     if (roomLeft() <= 0) askAboutPlans(planFullMessage());
+    else if (windowRoomLeft() <= 0) window.alert(windowFullMessage);
     else fileInputRef.current?.click();
   };
+
+  // While photos are being sent: warn before the page is closed or left, and
+  // keep the screen on (a phone that locks itself stops the upload).
+  useEffect(() => {
+    if (phase !== 'uploading') return;
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', warn);
+    let lock: WakeLockSentinel | null = null;
+    let stopped = false;
+    const keepAwake = () => {
+      if (document.visibilityState !== 'visible' || !('wakeLock' in navigator)) return;
+      navigator.wakeLock.request('screen').then(
+        (sentinel) => {
+          if (stopped) sentinel.release().catch(() => {});
+          else lock = sentinel;
+        },
+        () => {}, // not allowed (battery saver, older browser): uploads still work
+      );
+    };
+    keepAwake();
+    // The screen lock is dropped when the tab is hidden: take it again on return.
+    document.addEventListener('visibilitychange', keepAwake);
+    return () => {
+      stopped = true;
+      window.removeEventListener('beforeunload', warn);
+      document.removeEventListener('visibilitychange', keepAwake);
+      lock?.release().catch(() => {});
+    };
+  }, [phase]);
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files.length > 0) {
@@ -202,16 +252,25 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
       );
     }
 
-    // Only as many as the plan has room for (the photo picker can't be told a
-    // maximum). Extra photos aren't read at all.
+    // Only as many as the plan, and this window, have room for (the photo
+    // picker can't be told a maximum). Extra photos aren't read at all.
     const photos = files.filter(isAcceptedFile);
-    const room = Math.max(0, roomLeft());
+    const planRoom = Math.max(0, roomLeft());
+    const windowRoom = Math.max(0, windowRoomLeft());
+    const room = Math.min(planRoom, windowRoom);
     const accepted = photos.slice(0, room);
-    if (photos.length > room) {
+    const added = `only the first ${room} of the ${photos.length} you chose ${room === 1 ? "was" : "were"} added`;
+    if (photos.length > room && planRoom <= windowRoom) {
       askAboutPlans(
         room === 0
           ? planFullMessage()
-          : `The ${planName} plan has room for ${room} more photo${room === 1 ? "" : "s"}, so only the first ${room} of the ${photos.length} you chose ${room === 1 ? "was" : "were"} added.`,
+          : `The ${planName} plan has room for ${room} more photo${room === 1 ? "" : "s"}, so ${added}.`,
+      );
+    } else if (photos.length > room) {
+      window.alert(
+        room === 0
+          ? windowFullMessage
+          : `This window takes up to ${MAX_AT_ONCE} photos at a time, so ${added}. Upload them, then add the rest: they all go to the same map.`,
       );
     }
     const failed: string[] = [];
@@ -537,7 +596,7 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
     });
   };
 
-  // One photo after another; one that fails is marked and the rest carry on.
+  // A few photos at a time, in order; one that fails is marked and the rest carry on.
   const executeUpload = async () => {
     setShowWarning(false);
     const batch = items.filter(i => i.status !== 'success');
@@ -546,10 +605,14 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
 
     let uploaded = 0;
     let failed = 0;
-    for (const item of batch) {
-      if (await uploadSingleItem(item)) uploaded += 1;
-      else failed += 1;
-    }
+    const queue = [...batch];
+    const sender = async () => {
+      for (let item = queue.shift(); item; item = queue.shift()) {
+        if (await uploadSingleItem(item)) uploaded += 1;
+        else failed += 1;
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(UPLOADS_AT_ONCE, queue.length) }, sender));
 
     // Show the new photos on the map, in collections and in the usage bars.
     if (uploaded > 0) onUploaded?.();
@@ -608,6 +671,7 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
       if (event.key !== 'Escape' || isUploadingGlobal || isPricingModalOpen) return;
       event.preventDefault();
       if (locating) setLocating(null);
+      else if (showLocationHelp) setShowLocationHelp(false);
       else if (isCalendarOpen) setIsCalendarOpen(false);
       else if (showWarning) setShowWarning(false);
       else if (showDiscardWarning) setShowDiscardWarning(false);
@@ -623,7 +687,10 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
   const failedCount = items.filter((i) => i.status === 'error').length;
 
   // The whole upload's progress: finished photos (uploaded or failed) count in full.
-  const run = runIds.flatMap((id) => items.find((i) => i.id === id) ?? []);
+  // Looked up by id: with hundreds of photos, searching the list for each one
+  // on every progress update made the window crawl.
+  const byId = new globalThis.Map(items.map((i) => [i.id, i] as const));
+  const run = runIds.flatMap((id) => byId.get(id) ?? []);
   const finished = run.filter((i) => i.status === 'success' || i.status === 'error').length;
   const overall = run.length
     ? Math.round(run.reduce((sum, i) => sum + (i.status === 'success' || i.status === 'error' ? 100 : i.status === 'uploading' ? i.progress ?? 0 : 0), 0) / run.length)
@@ -685,6 +752,8 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
             </div>
           </div>
         )}
+
+        {showLocationHelp && <LocationHelp onClose={() => setShowLocationHelp(false)} />}
 
         {/* Discard Warning Overlay */}
         {showDiscardWarning && (
@@ -780,6 +849,20 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
                   <MapPin size={12} className="inline -mt-0.5 mr-1" aria-hidden />
                   Location, date and camera details are read from each photo automatically.
                 </p>
+                {QUICK_TIP[device] && (
+                  <p className="mt-1 text-[11px] text-muted-foreground/80 max-w-md leading-relaxed">{QUICK_TIP[device]}</p>
+                )}
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setShowLocationHelp(true);
+                  }}
+                  onKeyDown={(e) => e.stopPropagation()}
+                  className="mt-1 text-[11px] font-semibold text-foreground/75 underline underline-offset-2 hover:text-foreground"
+                >
+                  How to keep the location
+                </button>
                 <p className="mt-1.5 text-[11px] text-muted-foreground/80 max-w-md leading-relaxed">
                   JPG · HEIC · PNG · WebP · AVIF · TIFF · RAW (DNG, CR3, NEF, ARW, RAF and more)
                 </p>
@@ -1081,6 +1164,18 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
                   : phase === 'done'
                     ? 'All uploaded.'
                     : 'Select a photo to change its details.'}
+                {phase === 'idle' && missingLocation.length > 0 && (
+                  <>
+                    {' '}
+                    <button
+                      type="button"
+                      onClick={() => setShowLocationHelp(true)}
+                      className="font-semibold text-foreground/75 underline underline-offset-2 hover:text-foreground"
+                    >
+                      No location? How to keep it
+                    </button>
+                  </>
+                )}
               </p>
               <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 gap-3 auto-rows-max">
                 {items.map(item => (
@@ -1090,7 +1185,7 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
                     onClick={() => !isUploadingGlobal && selectItem(item)}
                   >
                     {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img src={item.previewUrl} alt={item.name} className="w-full h-full object-cover" />
+                    <img src={item.previewUrl} alt={item.name} loading="lazy" decoding="async" className="w-full h-full object-cover" />
                     
                     {/* Uploading Real-Time Progress Overlay */}
                     {item.status === 'uploading' && (
