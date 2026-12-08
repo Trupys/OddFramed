@@ -90,7 +90,7 @@ test.describe("logged in", () => {
     await page.goto("/collections/lisbon");
     await settle(page);
     await page.getByRole("button", { name: /Test User/ }).click();
-    await expect(page.getByText("11 / 35 photos")).toBeVisible();
+    await expect(page.getByText("11 / 100 photos")).toBeVisible();
     await page.waitForTimeout(400);
     await expect(page).toHaveScreenshot("profile-menu.png", { stylePath: hideMap });
   });

@@ -463,7 +463,7 @@ export function UploadModal({ isOpen, onClose, onUploaded, defaultCollection, pa
    * The file as uploaded. The location is saved with the photo for the map,
    * but the file anyone can download no longer reveals it. Done here, one
    * photo at a time, rather than when photos are added: a cleaned copy lives
-   * in memory, and 35 of them at once was too much for phones.
+   * in memory, and dozens of them at once was too much for phones.
    */
   const fileToSend = async (file: File): Promise<File> => {
     if (!stripLocation) return file;

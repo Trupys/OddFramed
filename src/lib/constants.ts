@@ -1,17 +1,25 @@
-// Plan limits, about 10 MB per photo on every plan (a full-quality photo from
-// a phone or camera). The database enforces them too: keep them in sync with
-// supabase/migrations/20261209000000_free_plan_35_photos.sql.
+// Plan limits. Storage is what costs money (Cloudflare R2), so it sets the
+// size of each plan; photo counts are generous on top (about 10 MB per photo
+// on Free, 5 MB on Pro, which phone photos stay well under). Ultra has no
+// photo limit, only storage. The database enforces them too: keep them in
+// sync with supabase/migrations/20261213000000_storage_based_plans.sql.
 export const STORAGE_LIMITS: Record<string, number> = {
-  free: 500 * 1024 * 1024, // 500 MB
-  pro: 25 * 1024 * 1024 * 1024, // 25 GB
-  ultra: 150 * 1024 * 1024 * 1024, // 150 GB
+  free: 1024 * 1024 * 1024, // 1 GB
+  pro: 50 * 1024 * 1024 * 1024, // 50 GB
+  ultra: 250 * 1024 * 1024 * 1024, // 250 GB
 };
 
+/** Infinity: no photo limit (the plan's storage still applies). */
 export const PHOTO_LIMITS: Record<string, number> = {
-  free: 35,
-  pro: 2500,
-  ultra: 15000,
+  free: 100,
+  pro: 10000,
+  ultra: Infinity,
 };
+
+/** "10,000", or "∞" for a plan without a photo limit. */
+export function formatPhotoLimit(limit: number): string {
+  return Number.isFinite(limit) ? limit.toLocaleString("en-US") : "∞";
+}
 
 /**
  * Collections per plan, besides Unsorted (always there). The database

@@ -7,7 +7,7 @@ import { LogoMark } from "@/components/brand/LogoMark";
 import dynamic from "next/dynamic";
 import type { AccountSummary } from "@/types";
 import { cn } from "@/lib/utils";
-import { formatBytes, getStorageLimit, getPhotoLimit } from "@/lib/constants";
+import { formatBytes, formatPhotoLimit, getStorageLimit, getPhotoLimit } from "@/lib/constants";
 import { OPEN_PRICING_EVENT, OPEN_UPLOAD_EVENT } from "@/lib/ui-events";
 import { useSystemThemeSync } from "@/lib/use-theme";
 import { HardDrive, Upload, LogOut, Image as ImageIcon, Settings, Zap, LayoutGrid } from "lucide-react";
@@ -206,7 +206,7 @@ export function Header({ user, collectionTitles, paymentsEnabled, defaultCollect
                             <ImageIcon size={14} /> Photos
                           </span>
                           <span className="font-semibold text-right">
-                            {userStats.photoCount} / {photoLimit.toLocaleString()} photos
+                            {userStats.photoCount.toLocaleString("en-US")} / {formatPhotoLimit(photoLimit)} photos
                           </span>
                         </div>
                         <div

@@ -19,7 +19,7 @@ import {
   Zap,
 } from "lucide-react";
 import type { AccountSummary, CollectionOption } from "@/types";
-import { formatBytes, getPhotoLimit, getStorageLimit } from "@/lib/constants";
+import { formatBytes, formatPhotoLimit, getPhotoLimit, getStorageLimit } from "@/lib/constants";
 import {
   DISPLAY_NAME_MAX,
   FONTS,
@@ -627,7 +627,7 @@ export function SettingsClient({
                   {account.plan} plan
                 </span>
                 <span className="text-xs text-muted-foreground">
-                  {formatBytes(account.storageUsed)} of {formatBytes(storageLimit)} · {account.photoCount} of {photoLimit.toLocaleString()} photos
+                  {formatBytes(account.storageUsed)} of {formatBytes(storageLimit)} · {account.photoCount.toLocaleString("en-US")} of {formatPhotoLimit(photoLimit)} photos
                 </span>
               </div>
               {account.plan !== "ultra" && (

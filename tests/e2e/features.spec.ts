@@ -374,8 +374,28 @@ test.describe("signed in", () => {
     await page.goto("/collections");
     await openProfileMenu(page);
     await expect(page.getByText("free plan", { exact: true })).toBeVisible();
-    await expect(page.getByText("11 / 35 photos")).toBeVisible();
-    await expect(page.getByText("647.46 KB / 500 MB")).toBeVisible();
+    await expect(page.getByText("11 / 100 photos")).toBeVisible();
+    await expect(page.getByText("647.46 KB / 1 GB")).toBeVisible();
+  });
+
+  test("Ultra has no photo limit: the menu, Settings and plans show ∞", async ({ page }) => {
+    await setPlan(OWNER.id, "ultra");
+    await page.goto("/collections");
+    await openProfileMenu(page);
+    await expect(page.getByText("ultra plan", { exact: true })).toBeVisible();
+    await expect(page.getByText("11 / ∞ photos")).toBeVisible();
+    await expect(page.getByText("647.46 KB / 250 GB")).toBeVisible();
+    await page.goto("/settings");
+    await expect(page.getByText("647.46 KB of 250 GB · 11 of ∞ photos")).toBeVisible();
+    // Only Ultra shows ∞; Pro has a (much higher) cap.
+    await page.goto("/pricing");
+    await expect(page.getByText("∞ Photos")).toHaveCount(1);
+    await expect(page.getByText("Unlimited Full-Resolution Photos")).toBeVisible();
+    await expect(page.getByText("10,000 Photos")).toBeVisible();
+    await expect(page.getByText("Up to 10,000 Full-Resolution Photos")).toBeVisible();
+    // The server's own limit check lets an Ultra account keep adding photos.
+    const presign = await page.request.post("/api/upload/presign", { data: { fileName: "x.jpg", fileSize: 100, contentType: "image/jpeg" } });
+    expect(presign.status()).toBe(200);
   });
 
   test("upload reads GPS and camera data from the photo and saves it", async ({ page }) => {
@@ -419,7 +439,7 @@ test.describe("signed in", () => {
     // The page refreshed: new collection and updated counts are visible.
     await expect(page.getByRole("heading", { name: "Kelionė į Paryžių" })).toBeVisible();
     await openProfileMenu(page);
-    await expect(page.getByText("12 / 2,500 photos")).toBeVisible(); // Pro (set above)
+    await expect(page.getByText("12 / 10,000 photos")).toBeVisible(); // Pro (set above)
   });
 
   test("a photo without GPS keeps an empty location (no invented 20, 0)", async ({ page }) => {
@@ -775,20 +795,20 @@ test.describe("signed in", () => {
     );
 
   test("the free plan's photo limit blocks uploads and offers an upgrade", async ({ page }) => {
-    await fillTo(34);
+    await fillTo(99);
     await page.goto("/collections");
     await openProfileMenu(page);
-    await expect(page.getByText("34 / 35 photos")).toBeVisible();
+    await expect(page.getByText("99 / 100 photos")).toBeVisible();
     await page.keyboard.press("Escape");
     await page.getByRole("button", { name: "Upload photos" }).click();
     await page.locator('input[type="file"]').setInputFiles(path.join(IMAGES, "exif-paris.jpg"));
     // Meanwhile the last free spot is taken (another device): the server still says no.
-    await fillTo(35, 34 - 11);
+    await fillTo(100, 99 - 11);
     await page.getByRole("button", { name: /Upload All/ }).click();
 
-    await expect(page.getByText(/limit is 35 photos/)).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByText(/limit is 100 photos/)).toBeVisible({ timeout: 15_000 });
     await expect(page.getByRole("button", { name: "Upgrade" }).last()).toBeVisible();
-    expect(await ownerPhotos()).toHaveLength(35);
+    expect(await ownerPhotos()).toHaveLength(100);
     expect((await mockState()).objects).toHaveLength(0); // nothing was stored
   });
 
@@ -852,7 +872,7 @@ test.describe("signed in", () => {
   });
 
   test("only as many photos as the plan has room for can be added", async ({ page }) => {
-    await fillTo(33);
+    await fillTo(98);
     const asked: string[] = [];
     page.on("dialog", async (dialog) => {
       asked.push(dialog.message());
@@ -872,12 +892,12 @@ test.describe("signed in", () => {
       await dialog.accept();
     });
     await page.getByRole("button", { name: "Add more photos" }).click();
-    await expect.poll(() => asked.at(-1)).toContain("These photos fill the Free plan's 35 photos.");
+    await expect.poll(() => asked.at(-1)).toContain("These photos fill the Free plan's 100 photos.");
     await expect(page.getByText(/Pro and Ultra are coming soon/)).toBeVisible();
   });
 
   test("a full plan's upload window says so instead of opening the photo picker", async ({ page }) => {
-    await fillTo(35);
+    await fillTo(100);
     await page.goto("/collections");
     await page.getByRole("button", { name: "Upload photos" }).click();
     let asked = "";
@@ -887,7 +907,7 @@ test.describe("signed in", () => {
     });
     const picker = page.waitForEvent("filechooser", { timeout: 2_000 }).then(() => true, () => false);
     await page.getByRole("button", { name: "Choose photos to upload" }).click();
-    await expect.poll(() => asked).toContain("You've used all 35 photos on the Free plan.");
+    await expect.poll(() => asked).toContain("You've used all 100 photos on the Free plan.");
     expect(await picker).toBe(false);
     // Photos dropped or chosen anyway are not added.
     await page.locator('input[type="file"]').setInputFiles(path.join(IMAGES, "exif-paris.jpg"));
@@ -1440,7 +1460,7 @@ test.describe("privacy between users", () => {
     await expect(page.getByRole("button", { name: "New collection" })).toBeVisible();
     await expect(page.locator("h3")).toHaveCount(0);
     await openProfileMenu(page, OTHER_USER.full_name);
-    await expect(page.getByText("0 / 35 photos")).toBeVisible();
+    await expect(page.getByText("0 / 100 photos")).toBeVisible();
 
     await page.goto("/collections/lisbon");
     await expect(page.getByRole("heading", { name: "Not found" })).toBeVisible();
