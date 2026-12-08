@@ -20,6 +20,9 @@ export const TEST_SERVER_ENV: Record<string, string> = {
   NEXT_PUBLIC_SUPABASE_URL: `http://127.0.0.1:${MOCK_PORT}`,
   NEXT_PUBLIC_SUPABASE_ANON_KEY: "test-anon-key",
   NEXT_PUBLIC_IMAGE_RESIZE_HOST: "",
+  // A fake Mapbox token: the real one (from .env.local) would make every test
+  // run use up the account's map loads. Tests answer Mapbox themselves (tests/test.ts).
+  NEXT_PUBLIC_MAPBOX_TOKEN: "pk.test-only-not-a-real-token",
   R2_ACCOUNT_ID: "test-account",
   R2_ACCESS_KEY_ID: "test-access-key",
   R2_SECRET_ACCESS_KEY: "test-secret-key",

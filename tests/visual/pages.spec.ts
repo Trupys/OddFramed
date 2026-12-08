@@ -1,5 +1,6 @@
 import path from "node:path";
-import { test, expect, type Page } from "@playwright/test";
+import type { Page } from "@playwright/test";
+import { test, expect } from "../test";
 import { loginAs, resetMock, settle } from "../helpers";
 
 // Screenshot tests: they guard the design. Pages are rendered from the fixture
